@@ -144,6 +144,7 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-pop-more { display: inline-grid; place-items: center; margin-right: -4px; color: var(--sth-muted); }
 .sth-pop.sth-pop-sub { position: fixed; right: auto; min-width: 170px; animation: none; }
 .sth-pop.sth-pop-sub::before { content: ''; position: absolute; top: 0; bottom: 0; left: -10px; width: 10px; }
+.sth-pop.sth-pop-sub.is-left::before { left: auto; right: -10px; }
 
 /* ------------------------------------------------------------------- shell */
 .sth-app { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--st-surface); }

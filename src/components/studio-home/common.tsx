@@ -631,6 +631,17 @@ function SubMenu({ item, onClose }: { item: NonNullable<MenuItem>; onClose: () =
     setAt(want && r ? { top: r.top - 6, left: r.right + 10 } : null);
   };
   const rowRef = useRef<HTMLButtonElement | null>(null);
+  const subRef = useRef<HTMLDivElement | null>(null);
+  // Off the right edge, it opens on the row's left; off the bottom, it moves up until it shows whole.
+  useLayoutEffect(() => {
+    const el = subRef.current;
+    const row = rowRef.current?.getBoundingClientRect();
+    if (!at || !el || !row) return;
+    const left = at.left + el.offsetWidth > window.innerWidth - 8 && row.left - 10 - el.offsetWidth >= 8;
+    el.classList.toggle('is-left', left);
+    el.style.left = `${left ? row.left - 10 - el.offsetWidth : at.left}px`;
+    el.style.top = `${Math.max(8, Math.min(at.top, window.innerHeight - 8 - el.offsetHeight))}px`;
+  }, [at]);
   const sub = item.items ?? [];
   const picks = sub.some((s) => s && s.checked !== undefined);
   return (
@@ -667,7 +678,7 @@ function SubMenu({ item, onClose }: { item: NonNullable<MenuItem>; onClose: () =
         </span>
       </button>
       {open && (
-        <div className="sth-pop sth-pop-sub" role="menu" style={at} onKeyDown={(e) => e.key === 'ArrowLeft' && setOpen(false)}>
+        <div ref={subRef} className="sth-pop sth-pop-sub" role="menu" style={at} onKeyDown={(e) => e.key === 'ArrowLeft' && setOpen(false)}>
           {sub.map((s, i) =>
             s === null ? (
               <div key={`sep${i}`} className="sth-pop-sep" />
@@ -742,6 +753,15 @@ export function PopoverPanel({
     const r = el.getBoundingClientRect();
     if (align === 'right' && r.left < 8) el.classList.replace('sth-pop--right', 'sth-pop--left');
     else if (align === 'left' && r.right > window.innerWidth - 8) el.classList.replace('sth-pop--left', 'sth-pop--right');
+    // Near the bottom it opens upward; with too little room above as well, it slides up just enough to show whole.
+    // (Measured by layout, not the rect: the opening animation starts 4 px higher.)
+    const button = el.offsetParent?.getBoundingClientRect();
+    if (!button) return;
+    const gap = el.offsetTop - button.height;
+    const over = button.top + el.offsetTop + el.offsetHeight - (window.innerHeight - 8);
+    if (over <= 0) return;
+    if (button.top - gap - el.offsetHeight >= 8) Object.assign(el.style, { top: 'auto', bottom: `calc(100% + ${gap}px)` });
+    else el.style.top = `${el.offsetTop - Math.min(over, button.top + el.offsetTop - 8)}px`;
   }, [open, align]);
   if (!open) return null;
   return (
