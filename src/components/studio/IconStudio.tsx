@@ -14,6 +14,7 @@ import {
   onFilesChange,
   onFilesSynced,
   blankIcon,
+  addFromMot,
   createFile,
   createProject,
   listProjects,
@@ -59,19 +60,25 @@ import {
   setRootAttr,
 } from '@/lib/studio/edit';
 import { fmt, parsePath, type Point } from '@/lib/studio/pathData';
+import { cutPoints, makeSymbols, packNodes, rotateBy, smoothJoin, stepFrame, stepPage, swapForPicture, unlockAll } from '@/lib/studio/commands';
 import {
-  cutPoints,
-  DIVIDER_NAME,
+  DIVIDER_COLOURS,
+  dividerTitle,
+  EMPTY_BOARD,
   isDivider,
-  makeSymbols,
-  packNodes,
-  rotateBy,
-  smoothJoin,
-  stepFrame,
-  stepPage,
-  swapForPicture,
-  unlockAll,
-} from '@/lib/studio/commands';
+  isEmptyBoard,
+  movePages as moved,
+  pageBeside,
+  sectionEnd,
+  sectionMove,
+  sectionOf,
+  shiftPages,
+  shiftPlace,
+  shiftsFor,
+  sortSection,
+  titled,
+  PAGE_STATUSES,
+} from '@/lib/studio/pageList';
 import { appendShapes, freehandD, mirrorPoints, smoothD } from '@/lib/studio/draw';
 import {
   addVariable,
@@ -446,9 +453,11 @@ import { PerformancePanel } from './PerformancePanel';
 import { VersionHistory } from './VersionHistory';
 import { syncNow } from '@/lib/studio/driveSync';
 import { keyWithDown, nameInKey, renamedKey, saveKey, carryPrint } from '@/lib/studio/saveKey';
+import type { PageTried } from './PagesPanel';
+import { pageSvg } from '@/lib/studio/pagePicture';
 import { bringPages, wholeFile } from '@/lib/studio/fileDown';
 import { opened } from '@/lib/studio/opened';
-import { noteOpenPage } from '@/lib/studio/openPage';
+import { noteOpenPage, pageLink } from '@/lib/studio/openPage';
 import { usePageTitle } from '@/lib/studio/pageTitle';
 import { BEFORE_RESTORE, saveVersion, saveVersionIfNew, type FileVersion } from '@/lib/studio/versions';
 import { PanelResizer, useSavedPanelWidths } from './PanelResizer';
@@ -515,15 +524,8 @@ const blankBoard = (w: number, h: number) =>
     .replace(/\bheight="[^"]*"/, `height="${h}"`)
     .replace(/viewBox="[^"]*"/, `viewBox="0 0 ${w} ${h}"`);
 
-/**
- * Deleting the last artboard leaves an empty canvas, like a Figma page: a blank artboard stays behind, unseen and
- * marked with this, until you draw on it or add an artboard.
- */
-const EMPTY_BOARD = 'data-mvs-empty';
 /** The layer effects that, asked for the whole artboard, go on one group of everything (see `run`). */
 const WHOLE_FX = new Set(['live-soft', 'live-inner', 'live-blur', 'live-backdrop', 'live-glass', 'live-glow', 'live-grain', 'live-texture']);
-
-const isEmptyBoard = (source: string) => /^\s*<svg\b[^>]*\sdata-mvs-empty="1"/.test(source);
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 const noSubscribe = () => () => {};
@@ -705,6 +707,22 @@ function withDown(p: StudioPage, down: Map<string, StudioFrame[]>, owed: Owed[] 
 }
 /** Where the canvas is on screen (for the middle of the view). */
 const boxRefOfViewport = () => (typeof document === 'undefined' ? null : (document.querySelector('.mvs-viewport')?.getBoundingClientRect() ?? null));
+const FOLDED_PAGES = 'mvs-folded-pages';
+function readFoldedPages(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(FOLDED_PAGES) ?? '[]');
+    return Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function keepFoldedPages(ids: string[]) {
+  try {
+    localStorage.setItem(FOLDED_PAGES, JSON.stringify(ids));
+  } catch {
+    /* not remembered */
+  }
+}
 const newPageId = () => `page-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 /** A one-page file's page, as Figma names it. */
 const firstPage = (): StudioPage => ({ id: 'page-1', name: 'Page 1', frames: [] });
@@ -1056,12 +1074,33 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const findLayer = useCallback(() => {
     setUiHidden(false);
     setPanelsCollapsed(false);
-    requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.mvs-layer-search input')?.select());
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.mvs-layers-toggle[aria-expanded="false"]')?.click(); // (Layers was folded)
+      requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.mvs-layer-search input')?.select());
+    });
   }, []);
   const closeContext = useCallback(() => setContextAt(null), []);
-  // A page row's right-click menu, and the page to rename from it.
-  const [pageMenu, setPageMenu] = useState<{ id: string; at: { x: number; y: number } } | null>(null);
-  const openPageMenu = useCallback((id: string, at: { x: number; y: number }) => setPageMenu({ id, at }), []);
+  // The Pages list's right-click menu (for one page or all the picked ones), and the page or pages to rename from it.
+  const [pageMenu, setPageMenu] = useState<{ ids: string[]; at: { x: number; y: number } } | null>(null);
+  /** Where the Move item under the pointer would put them: a line shows there, like Figma's. */
+  const [pageTried, setPageTried] = useState<PageTried | null>(null);
+  const [pageGoing, setPageGoing] = useState<number | null>(null);
+  const openPageMenu = useCallback((ids: string[], at: { x: number; y: number }) => {
+    setPageGoing(null);
+    setPageTried(null);
+    setPageMenu({ ids, at });
+  }, []);
+  // Dividers whose pages are folded away: kept on this computer, like the layers' folds. And pages to pick, from a divider's menu.
+  const [foldedPages, setFoldedPages] = useState<string[]>(readFoldedPages);
+  const foldPages = useCallback((ids: string[], fold: boolean) => {
+    setFoldedPages((was) => {
+      const next = [...was.filter((id) => !ids.includes(id)), ...(fold ? ids : [])].slice(-500);
+      keepFoldedPages(next);
+      return next;
+    });
+  }, []);
+  const [pickPages, setPickPages] = useState<string[] | null>(null);
+  const [pagesRename, setPagesRename] = useState<string[] | null>(null);
   const closePageMenu = useCallback(() => setPageMenu(null), []);
   const [renamingPage, setRenamingPage] = useState<string | null>(null);
   const pageRenameStarted = useCallback(() => setRenamingPage(null), []);
@@ -1215,7 +1254,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   /** The file as it is now, for the undo history. */
   const snapshot = useCallback(
     (): Snapshot => ({
-      frames: packFrames(framesRef.current.map((f) =>
+      frames: packFrames(
+        framesRef.current.map((f) =>
           f.id === activeRef.current && (f.name !== nameRef.current || f.source !== sourceRef.current)
             ? { ...f, name: nameRef.current, source: sourceRef.current }
             : f,
@@ -1649,7 +1689,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       // (Not down from Drive yet: it stays what it was.)
       const first = pages[0].id === pageId ? allFrames[0] : pages[0].away ? null : (pages[0].frames[0] ?? allFrames[0]);
       // A one-page file keeps no page list (as before pages); the open page's entry keeps no artboards (they're `frames`).
-      const pageList = pages.length > 1 || pages[0].bg ? pages.map((p) => (p.id === pageId ? { ...p, frames: [] } : p)) : undefined;
+      const pageList = pages.length > 1 || pages[0].bg || pages[0].status ? pages.map((p) => (p.id === pageId ? { ...p, frames: [] } : p)) : undefined;
       return updateFile(
         file.owner,
         file.id,
@@ -1818,7 +1858,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const snapshotNow = useCallback(() => {
     // (From the ref: pages that just came down from Drive are in it already.)
     const all = pagesRef.current.map((p) => (p.id === pageId ? { ...p, frames: allFrames } : p));
-    return { frames: allFrames, pages: all.length > 1 || all[0].bg ? all : undefined, pageId };
+    return { frames: allFrames, pages: all.length > 1 || all[0].bg || all[0].status ? all : undefined, pageId };
   }, [pageId, allFrames]);
   /** Figma's Save local copy: the whole file on this computer, to open in Studio again. */
   const saveLocalCopy = useCallback(async () => {
@@ -2409,77 +2449,93 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   useEffect(() => {
     openPageRef.current = openPage;
   }, [openPage]);
-  const addPage = useCallback(() => {
-    record();
-    const all = pagesWithOpen();
-    const taken = new Set(all.map((p) => p.name));
-    let n = all.length + 1;
-    while (taken.has(`Page ${n}`)) n += 1;
-    const page: StudioPage = { id: newPageId(), name: `Page ${n}`, frames: [] };
-    openPage(page.id, [...all, page]);
-    // Its name is ready to type over, like Figma's new page.
-    setRenamingPage(page.id);
-  }, [record, pagesWithOpen, openPage]);
-  const renamePage = useCallback(
-    (id: string, to: string) => {
-      const name = to.trim();
-      if (!name) return;
+  /** A new page at the end, at the end of a divider's section, or right under a page. */
+  const addPage = useCallback(
+    (section?: string, under?: string) => {
       record();
-      setPages(pagesRef.current.map((p) => (p.id === id ? { ...p, name } : p)));
+      const all = pagesWithOpen();
+      const taken = new Set(all.map((p) => p.name));
+      let n = all.length + 1;
+      while (taken.has(`Page ${n}`)) n += 1;
+      const page: StudioPage = { id: newPageId(), name: `Page ${n}`, frames: [] };
+      const end = section === undefined ? null : sectionEnd(all, section, pageRef.current);
+      const at = under !== undefined ? all.findIndex((p) => p.id === under) + 1 : end === null ? all.length : all.findIndex((p) => p.id === end);
+      openPage(page.id, [...all.slice(0, at), page, ...all.slice(at)]);
+      // Its name is ready to type over, like Figma's new page.
+      setRenamingPage(page.id);
+    },
+    [record, pagesWithOpen, openPage],
+  );
+  const renamePage = useCallback(
+    async (id: string, to: string) => {
+      const name = to.trim() || to; // (spaces only: a divider)
+      if (!name) return;
+      const named = (all: StudioPage[]) => all.map((p) => (p.id === id ? { ...p, name } : p));
+      if (id === pageRef.current) {
+        // An empty page named like a divider turns into one, like Figma's: the page next to it opens.
+        const all = named(pagesWithOpen());
+        const beside = isDivider(all.find((p) => p.id === id)!) ? pageBeside(all, id, []) : null;
+        if (beside && (await bring([beside.id])) && id === pageRef.current) {
+          record();
+          return openPage(beside.id, named(pagesWithOpen()));
+        }
+      }
+      record();
+      setPages(named(pagesRef.current));
+    },
+    [record, setPages, pagesWithOpen, openPage, bring],
+  );
+  const renamePages = useCallback(
+    (ids: string[], names: string[]) => {
+      record();
+      setPages(pagesRef.current.map((p) => ({ ...p, name: names[ids.indexOf(p.id)]?.trim() || p.name })));
     },
     [record, setPages],
   );
-  const duplicatePage = useCallback(
-    async (id: string) => {
-      if (!(await bring([id]))) return;
-      record();
+  /** Each copy goes right after the last of them; one copied page opens, several stay where you are. */
+  const duplicatePages = useCallback(
+    async (ids: string[]) => {
+      if (!(await bring(ids))) return;
       const all = pagesWithOpen();
-      const from = all.find((p) => p.id === id);
-      if (!from) return;
-      const page: StudioPage = { ...from, id: newPageId(), name: `Copy of ${from.name}`, frames: from.frames.map((f) => ({ ...f, id: newFrameId() })) };
-      const at = all.indexOf(from) + 1;
-      openPage(page.id, [...all.slice(0, at), page, ...all.slice(at)]);
-    },
-    [record, pagesWithOpen, openPage, bring],
-  );
-  const deletePage = useCallback(
-    async (id: string) => {
-      // (The page it goes to instead has to be here.)
-      if (id === pageRef.current && !(await bring())) return;
-      const all = pagesWithOpen();
-      // (A divider can always go; the last real page can't.)
-      if (id === pageRef.current ? all.filter((p) => p.id === id || !isDivider(p)).length < 2 : all.length < 2) return;
+      const from = all.filter((p) => ids.includes(p.id));
+      if (!from.length) return;
       record();
-      const at = all.findIndex((p) => p.id === id);
-      const rest = all.filter((p) => p.id !== id);
-      if (id === pageRef.current)
-        openPage(
-          (
-            rest
-              .slice(0, at)
-              .reverse()
-              .find((p) => !isDivider(p)) ??
-            rest.find((p) => !isDivider(p)) ??
-            rest[0]
-          ).id,
-          rest,
-        );
-      else setPages(rest.map((p) => (p.id === pageRef.current ? { ...p, frames: [] } : p)));
+      const copies = from.map((p): StudioPage => {
+        const line = p.id !== pageRef.current && isDivider(p);
+        return { ...p, id: newPageId(), name: line ? p.name : `Copy of ${p.name}`, frames: p.frames.map((f) => ({ ...f, id: newFrameId() })) };
+      });
+      const at = all.indexOf(from[from.length - 1]) + 1;
+      const next = [...all.slice(0, at), ...copies, ...all.slice(at)];
+      if (copies.length === 1 && !isDivider(copies[0])) openPage(copies[0].id, next);
+      else setPages(next.map((p) => (p.id === pageRef.current ? { ...p, frames: [] } : p)));
     },
     [record, pagesWithOpen, openPage, setPages, bring],
   );
-  const movePage = useCallback(
-    (id: string, before: string | null) => {
-      const all = pagesRef.current;
-      const page = all.find((p) => p.id === id);
-      if (!page || id === before) return;
+  const deletePages = useCallback(
+    async (ids: string[]) => {
+      // (The page it goes to instead has to be here.)
+      if (ids.includes(pageRef.current) && !(await bring())) return;
+      const all = pagesWithOpen();
+      const rest = all.filter((p) => !ids.includes(p.id));
+      // (Dividers can always go; the last real page can't.)
+      if (rest.length === all.length || !rest.some((p) => p.id === pageRef.current || !isDivider(p))) return;
+      const open = pageRef.current;
+      const beside = ids.includes(open) ? pageBeside(all, open, ids) : null;
       record();
-      const rest = all.filter((p) => p.id !== id);
-      const at = before === null ? rest.length : rest.findIndex((p) => p.id === before);
-      setPages([...rest.slice(0, at), page, ...rest.slice(at)]);
+      if (beside) openPage(beside.id, rest);
+      else setPages(rest.map((p) => (p.id === open ? { ...p, frames: [] } : p)));
+    },
+    [record, pagesWithOpen, openPage, setPages, bring],
+  );
+  const orderPages = useCallback(
+    (next: StudioPage[]) => {
+      if (next === pagesRef.current) return;
+      record();
+      setPages(next);
     },
     [record, setPages],
   );
+  const movePages = useCallback((ids: string[], before: string | null) => orderPages(moved(pagesRef.current, ids, before)), [orderPages]);
   /** Figma's Move to page: whole artboards or loose layers, or just the picked layers (loose there), at the same place. */
   const moveToPage = useCallback(
     async (to: string) => {
@@ -2522,16 +2578,6 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       flash(`Moved to ${pagesRef.current.find((p) => p.id === to)?.name ?? 'the page'}`);
     },
     [syncedFrames, record, setPages, loadFrame, flash, bring],
-  );
-  /** Figma's page divider: a line between pages, under the one whose menu was used. */
-  const addDivider = useCallback(
-    (after: string) => {
-      record();
-      const all = pagesRef.current;
-      const at = all.findIndex((p) => p.id === after) + 1;
-      setPages([...all.slice(0, at), { id: newPageId(), name: DIVIDER_NAME, frames: [] }, ...all.slice(at)]);
-    },
-    [record, setPages],
   );
   /** N and ⇧N: the next or previous artboard, zoomed to. PageUp and PageDown: the page above or below. */
   const stepBoard = useCallback(
@@ -2994,6 +3040,11 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     fadeTo(() => router.push(`/studio/icon/${created.id}`));
   };
 
+  /** Figma's Copy link to page: this file's address, opening on that page (for you, on any computer your files are on). */
+  const copyPageLink = async (id: string) => {
+    void copy(pageLink(`${window.location.origin}${window.location.pathname}`, id), 'Link to page copied');
+    await saveNowRef.current(); // (a page added a moment ago is in the file by the time the link is used)
+  };
   const shareUrl = () => `${window.location.origin}${studioHref(sourceRef.current, name)}`;
   /**
    * Share: a link that opens a copy of the whole file (every page and artboard). The unsaved edits go in first; a
@@ -6524,7 +6575,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   /* -------------------------------------------------------- clipboard */
 
   // What this editor last copied. Pasting the same text back brings whole icons back as icons.
-  const clip = useRef<{ text: string; /** The words copied, when it's text. */ words?: string; frames?: StudioFrame[]; /** Copied from a layer on the canvas, in no artboard. */ loose?: boolean } | null>(null);
+  const clip = useRef<{
+    text: string;
+    /** The words copied, when it's text. */ words?: string;
+    frames?: StudioFrame[];
+    /** Copied from a layer on the canvas, in no artboard. */ loose?: boolean;
+  } | null>(null);
 
   /** Copies what's selected, like Figma: picked icons, the icon itself (its frame), or shapes. Returns the clipboard text. */
   const copySelection = useCallback((): string | null => {
@@ -8427,16 +8483,232 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
 
   // Right-click menu (canvas and layers), same actions and look as the menu bar.
   // Like Figma, a shape's menu lists only what works on the picked shapes (greyed rows made it taller than the window).
-  /** A page's menu, like Figma's: rename, duplicate, delete (not the last page). */
+  /** The row something put before this page goes at, for the line that shows where. */
+  const rowOf = (before: string | null) => (before === null ? pages.length : pages.findIndex((p) => p.id === before));
+  /** A divider's menu: Figma's three, and what makes it a section of its pages. */
+  const dividerItems = (d: StudioPage): MenuItem[] => {
+    const inside = sectionOf(pages, d.id, pageId).map((p) => p.id);
+    const all = [d.id, ...inside];
+    const folded = foldedPages.includes(d.id);
+    const title = dividerTitle(d.name);
+    const change = (to: Partial<StudioPage>) => orderPages(pagesRef.current.map((p) => (p.id === d.id ? { ...p, ...to } : p)));
+    const moveIt = (label: string, how: 'up' | 'down'): MenuItem[] => {
+      const before = sectionMove(pages, d.id, pageId, how);
+      return before === undefined ? [] : [{ label, onSelect: () => movePages(all, before), onPoint: (on) => setPageGoing(on ? rowOf(before) : null) }];
+    };
+    return [
+      {
+        label: 'Add page here',
+        onSelect: () => {
+          foldPages([d.id], false);
+          addPage(d.id);
+        },
+      },
+      ...(inside.length
+        ? [
+            { label: folded ? 'Unfold pages' : 'Fold pages', onSelect: () => foldPages([d.id], !folded) },
+            ...(inside.length > 1
+              ? [
+                  {
+                    label: 'Select pages',
+                    onSelect: () => {
+                      foldPages([d.id], false);
+                      setPickPages(inside);
+                    },
+                  },
+                  {
+                    label: 'Sort pages A to Z',
+                    onSelect: () => orderPages(sortSection(pagesRef.current, d.id, pageId)),
+                    disabled: sortSection(pages, d.id, pageId) === pages,
+                  },
+                ]
+              : []),
+          ]
+        : []),
+      { kind: 'separator' },
+      { label: title ? 'Rename divider' : 'Add a title', onSelect: () => setRenamingPage(d.id) },
+      ...(title ? [{ label: 'Remove title', onSelect: () => change({ name: '---' }) }] : []),
+      {
+        label: 'Colour',
+        onSelect: () => {},
+        items: [
+          ...[undefined, ...Object.keys(DIVIDER_COLOURS)].map((tint) => ({
+            label: tint ?? 'Default',
+            checked: d.tint === tint,
+            icon: <span className="mvs-page-swatch" style={tint ? { background: DIVIDER_COLOURS[tint] } : undefined} />,
+            onSelect: () => change({ tint }),
+            // The divider shows it already while it's pointed at.
+            onPoint: (on: boolean) => setPageTried(on ? { ids: [d.id], tint } : null),
+          })),
+        ],
+      },
+      { kind: 'separator' },
+      ...moveIt(inside.length ? 'Move section up' : 'Move up', 'up'),
+      ...moveIt(inside.length ? 'Move section down' : 'Move down', 'down'),
+      { kind: 'separator' },
+      { label: 'Duplicate divider', onSelect: () => void duplicatePages([d.id]) },
+      ...(inside.length ? [{ label: 'Duplicate with pages', onSelect: () => void duplicatePages(all) }] : []),
+      { kind: 'separator' },
+      { label: 'Delete divider', onSelect: () => void deletePages([d.id]) },
+      ...(inside.length
+        ? [
+            {
+              label: 'Delete with pages',
+              onSelect: () => void deletePages(all),
+              disabled: !pages.some((p) => !all.includes(p.id) && (p.id === pageId || !isDivider(p))),
+            },
+          ]
+        : []),
+    ];
+  };
+  /** These pages with everything on them, from the top (dividers left out). Null: they can't come from Drive. */
+  const pagesToUse = async (ids: string[]): Promise<StudioPage[] | null> =>
+    (await bring(ids)) ? pagesWithOpen().filter((p) => ids.includes(p.id) && (p.id === pageRef.current || !isDivider(p))) : null;
+  /** `boards`: each artboard and loose layer as a file of its own; else the whole page as one. Several files come as a ZIP. */
+  const exportPages = async (ids: string[], row: ExportRow, boards: boolean) => {
+    const from = await pagesToUse(ids);
+    if (!from) return;
+    const drawings = from.flatMap((p) => {
+      if (boards) return p.frames.filter((f) => !isEmptyBoard(f.source) && !sliceOnly(f)).map((f) => ({ name: f.name, source: f.source }));
+      const whole = pageSvg(p.frames, p.bg);
+      return whole ? [{ name: p.name, source: whole.svg }] : [];
+    });
+    if (!drawings.length) return flash('There’s nothing on this page to export');
+    try {
+      const out = await exportAssets(drawings, [row], DEFAULT_LOOK, slugName(from.length === 1 ? from[0].name : fileName));
+      saveBlob(out.blob, out.filename);
+      flash(drawings.length === 1 ? 'Exported' : `Exported ${drawings.length} files in a ZIP`);
+    } catch {
+      flash('Export failed');
+    }
+  };
+  /** These pages as a file of their own, next to this one, with its styles and variables. This file keeps them too. */
+  const pagesToFile = async (ids: string[]) => {
+    try {
+      const from = await pagesToUse(ids);
+      const kept = from?.length ? await getFile(file.owner, file.id) : null;
+      if (!from || !kept) return;
+      const [first] = from;
+      const name = from.length === 1 ? first.name : `${fileName} – ${from.length} pages`;
+      await addFromMot(
+        file.owner,
+        {
+          ...kept,
+          from: undefined,
+          cover: undefined,
+          arriving: undefined,
+          thumbId: undefined,
+          name,
+          source: first.frames[0]?.source ?? newBlank(),
+          frames: first.frames,
+          pages: from.map((p) => (p === first ? { ...p, frames: [] } : p)),
+          pageId: first.id,
+        },
+        kept.projectId,
+      );
+      flash(`“${name}” is in your files now`);
+    } catch {
+      flash('The new file couldn’t be made');
+    }
+  };
+  /** A page's menu, like Figma's; with several pages picked, it's for all of them. */
   const pageMenuItems: MenuItem[] = pageMenu
-    ? [
-        { label: 'Rename', onSelect: () => setRenamingPage(pageMenu.id) },
-        { label: 'Duplicate', onSelect: () => void duplicatePage(pageMenu.id) },
-        { kind: 'separator' },
-        { label: 'Delete', onSelect: () => void deletePage(pageMenu.id), disabled: pages.length < 2 },
-        { kind: 'separator' },
-        { label: 'Add page divider', onSelect: () => addDivider(pageMenu.id) },
-      ]
+    ? (() => {
+        const { ids } = pageMenu;
+        const one = ids.length === 1;
+        const word = one ? 'page' : 'pages';
+        // A divider has a menu of its own.
+        const divider = one && ids[0] !== pageId ? pages.find((p) => p.id === ids[0] && isDivider(p)) : undefined;
+        if (divider) return dividerItems(divider);
+        // The sections with a title, to go to the end of (but not the one it's the end of already).
+        const sections = pages
+          .filter((p) => p.id !== pageId && isDivider(p) && dividerTitle(p.name))
+          .flatMap((p): MenuItem[] => {
+            const end = sectionEnd(pages, p.id, pageId);
+            return moved(pages, ids, end) === pages
+              ? []
+              : [{ label: dividerTitle(p.name), onSelect: () => movePages(ids, end), onPoint: (on) => setPageGoing(on ? rowOf(end) : null) }];
+          });
+        const newDivider = (name: string): StudioPage => ({ id: newPageId(), name, frames: [] });
+        /** A divider over them, at the list's end (where no other page falls under it), its title ready to type. */
+        const newSection: MenuItem = {
+          label: 'New section',
+          onSelect: () => {
+            const divider = newDivider(titled('Section'));
+            const now = pagesRef.current;
+            orderPages([...now.filter((p) => !ids.includes(p.id)), divider, ...now.filter((p) => ids.includes(p.id))]);
+            setRenamingPage(divider.id);
+          },
+          onPoint: (on) => setPageGoing(on ? pages.length : null),
+        };
+        const addDivider = () => {
+          const now = pagesRef.current;
+          const at = now.findIndex((p) => p.id === ids[0]);
+          orderPages([...now.slice(0, at), newDivider('---'), ...now.slice(at)]);
+        };
+        // (Dividers picked along with pages have none.)
+        const chosen = pages.filter((p) => ids.includes(p.id) && (p.id === pageId || !isDivider(p)));
+        const real = chosen.map((p) => p.id);
+        const setStatus = (status?: string) => orderPages(pagesRef.current.map((p) => (real.includes(p.id) ? { ...p, status } : p)));
+        const statusItem: MenuItem = {
+          label: 'Status',
+          onSelect: () => {},
+          items: [undefined, ...Object.keys(PAGE_STATUSES)].map((status) => ({
+            label: status ?? 'None',
+            checked: chosen.every((p) => p.status === status),
+            icon: <span className="mvs-page-swatch" style={status ? { background: PAGE_STATUSES[status] } : undefined} />,
+            onSelect: () => setStatus(status),
+            onPoint: (on: boolean) => setPageTried(on ? { ids: real, status } : null),
+          })),
+        };
+        const out = (label: string, row: ExportRow, boards: boolean) => ({ label, onSelect: () => void exportPages(ids, row, boards) });
+        const exportItem: MenuItem = {
+          label: `Export ${word}`,
+          onSelect: () => {},
+          items: [
+            out(`Whole ${word} as PNG`, { format: 'png', size: '2x' }, false),
+            out(`Whole ${word} as SVG`, { format: 'svg', size: '1x' }, false),
+            out(`Whole ${word} as PDF`, { format: 'pdf', size: '1x' }, false),
+            { kind: 'separator' },
+            out('Each artboard as PNG', { format: 'png', size: '2x' }, true),
+            out('Each artboard as SVG', { format: 'svg', size: '1x' }, true),
+            out('Each artboard as PDF', { format: 'pdf', size: '1x' }, true),
+          ],
+        };
+        const moves = { up: 'Move up', down: 'Move down', top: 'Move to top', bottom: 'Move to bottom' };
+        return [
+          ...(one ? [{ label: 'Copy link to page', onSelect: () => void copyPageLink(ids[0]) }, { kind: 'separator' as const }] : []),
+          {
+            label: `Rename ${word}`,
+            onSelect: () => (one ? setRenamingPage(ids[0]) : setPagesRename(pages.filter((p) => ids.includes(p.id)).map((p) => p.id))),
+          },
+          { label: `Duplicate ${word}`, onSelect: () => void duplicatePages(ids) },
+          statusItem,
+          { kind: 'separator' },
+          ...(one
+            ? [
+                { label: 'Add page below', onSelect: () => addPage(undefined, ids[0]) },
+                { label: 'Add divider above', onSelect: addDivider },
+              ]
+            : []),
+          { kind: 'separator' },
+          ...shiftsFor(pages, ids).map((how) => ({
+            label: moves[how],
+            onSelect: () => orderPages(shiftPages(pagesRef.current, ids, how)),
+            onPoint: (on: boolean) => setPageGoing(on ? shiftPlace(pages, ids, how) : null),
+          })),
+          { label: 'Move to section', onSelect: () => {}, items: [...sections, { kind: 'separator' }, newSection] },
+          { kind: 'separator' },
+          exportItem,
+          { label: 'Copy to new file', onSelect: () => void pagesToFile(ids) },
+          { kind: 'separator' },
+          {
+            label: `Delete ${word}`,
+            onSelect: () => void deletePages(ids),
+            disabled: !pages.some((p) => !ids.includes(p.id) && (p.id === pageId || !isDivider(p))),
+          },
+        ];
+      })()
     : [];
   const under = contextAt && hasSel ? layersHere() : [];
   const below: MenuItem[] = (contextAt?.below ?? []).map((b) => ({ label: b.label, onSelect: () => openLayer(b.id, b.ids) }));
@@ -8855,7 +9127,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             {versionsOpen && (
               <VersionHistory fileId={file.id} onSave={saveNamedVersion} onRestore={(v) => void restoreVersion(v)} onClose={() => setVersionsOpen(false)} />
             )}
-            <MemoryWarning onSave={() => saveNowRef.current()} onTips={() => setPerfAt(document.querySelector('.mvs-perf-btn')?.getBoundingClientRect() ?? null)} />
+            <MemoryWarning
+              onSave={() => saveNowRef.current()}
+              onTips={() => setPerfAt(document.querySelector('.mvs-perf-btn')?.getBoundingClientRect() ?? null)}
+            />
             {perfAt && (
               <PerformancePanel
                 source={source}
@@ -8912,6 +9187,14 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                   )
                 }
                 onClose={() => setBatchRename(null)}
+              />
+            )}
+            {pagesRename && (
+              <BatchRename
+                what="pages"
+                names={pagesRename.map((id) => pages.find((p) => p.id === id)?.name ?? '')}
+                onApply={(next) => renamePages(pagesRename, next)}
+                onClose={() => setPagesRename(null)}
               />
             )}
             {/* Phones: like Framer, editing waits for a bigger screen; the icon can still be copied or downloaded. */}
@@ -9218,7 +9501,14 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 onCollapse={collapsePanels}
                 onRenamePage={renamePage}
                 onPageMenu={openPageMenu}
-                onMovePage={movePage}
+                onMovePages={movePages}
+                onDeletePages={deletePages}
+                pageMenuFor={pageMenu?.ids ?? null}
+                pageGoing={pageMenu && pageGoing}
+                pageTried={pageMenu && pageTried}
+                foldedPages={foldedPages}
+                onFoldPages={foldPages}
+                pickPages={pickPages}
                 renamingPage={renamingPage}
                 onRenamingPageStarted={pageRenameStarted}
                 pictureSelected={pictureOn}

@@ -1,12 +1,12 @@
 /** A file's first page: the one it opens on from My files, and the one its picture shows, like Figma's. */
 import type { StudioFile, StudioPage } from './files';
+import { isDivider } from './pageList';
 
 type Paged = Pick<StudioFile, 'source' | 'frames' | 'pages' | 'pageId'>;
 
 /** Null: a file of one page, that never had a list of them. (A divider, `---`, isn't a page to open.) */
 export function firstPageOf(f: Pick<Paged, 'pages' | 'pageId'>): StudioPage | null {
-  const divider = (p: StudioPage) => !p.away && p.id !== f.pageId && p.frames.length === 0 && /^[-–—]{2,}$/.test(p.name.trim());
-  return f.pages?.find((p) => !divider(p)) ?? f.pages?.[0] ?? null;
+  return f.pages?.find((p) => p.id === f.pageId || !isDivider(p)) ?? f.pages?.[0] ?? null;
 }
 
 /** The file with that page open. As it was when the page isn't in it, or isn't on this computer. */

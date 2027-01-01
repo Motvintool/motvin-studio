@@ -3,7 +3,6 @@ import { exportRowsOf, exportRowsValue } from './assets';
 import {
   cutPath,
   cutPoints,
-  isDivider,
   makeSymbols,
   packNodes,
   rotateBy,
@@ -15,6 +14,7 @@ import {
   thumbBg,
   unlockAll,
 } from './commands';
+import { isDivider } from './pageList';
 import { selectionBounds } from './edit';
 import { exportSvg } from './share';
 import { clickLayer, drawnReach, drillLayer, parentLayer, selectedLayer, siblingLayer } from './edit';

@@ -14,11 +14,20 @@ export function RenameLabel({
   onAutoEdit,
   onTab,
   allowEmpty,
+  allowSpaces,
+  label = 'Icon name',
+  onEditEnd,
 }: {
   value: string;
   onRename: (next: string) => void;
   /** An emptied name is passed on (the owner then gives the default name back). */
   allowEmpty?: boolean;
+  /** A name of spaces only is a name too (a page's: it makes a divider). */
+  allowSpaces?: boolean;
+  /** What the box is called to a screen reader. */
+  label?: string;
+  /** The name box closed, kept or not. */
+  onEditEnd?: () => void;
   className?: string;
   /** Start editing right away (e.g. after double-clicking another icon's name, which opens it). */
   autoEdit?: boolean;
@@ -66,7 +75,8 @@ export function RenameLabel({
 
   const done = (keep: boolean) => {
     setEditing(false);
-    const next = draft.trim();
+    onEditEnd?.();
+    const next = draft.trim() || (allowSpaces ? draft : '');
     // An empty name is allowed where the owner gives a default back (a layer's numbered name), like Figma.
     if (keep && (next || allowEmpty) && next !== value) onRename(next);
   };
@@ -77,7 +87,7 @@ export function RenameLabel({
       className={`mvs-rename${className ? ` ${className}` : ''}`}
       value={draft}
       spellCheck={false}
-      aria-label="Icon name"
+      aria-label={label}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => done(true)}
       onKeyDown={(e) => {

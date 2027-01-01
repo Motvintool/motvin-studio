@@ -1,7 +1,5 @@
 'use client';
 
-import { isDivider } from '@/lib/studio/commands';
-import type { StudioPage } from '@/lib/studio/files';
 import {
   cloneElement,
   Fragment,
@@ -21,6 +19,7 @@ import { outline } from '@/lib/studio/picker';
 import { placedTransform } from './renderTree';
 import { nameOf, attr, CONTAINER_TAGS, kindLabel, LOCK_ATTR, NAME_ATTR, parseSvg, SHAPE_TAGS, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
 import { FRAME_SELECTION, type Selection } from './StudioCanvas';
+import { PagesPanel, SectionToggle, useFold, type PagesProps } from './PagesPanel';
 import { RenameLabel } from './RenameLabel';
 import { canvasHoverId, setLayerHover, subscribeLayerHover } from './layerHover';
 import { BOOL_OFF_ATTR, boolOf } from '@/lib/studio/boolLive';
@@ -34,7 +33,7 @@ import { MASKER_ATTR, maskIsOff } from '@/lib/studio/warp';
  * the selection, drag a row to restack it (or into a group), the eye hides and the padlock locks an element.
  */
 
-type Props = {
+type Props = Partial<PagesProps> & {
   doc: SvgDoc;
   name: string;
   /** Every icon in the file, like Figma's frames; the active one shows its layers. */
@@ -82,21 +81,6 @@ type Props = {
   /** Click the picture's row: nothing is picked, so its settings show on the right. */
   onPickPicture?: () => void;
   pictureSelected?: boolean;
-  /** Figma's pages: the list above the layers, the open one, and what a row does. */
-  pages?: Pick<StudioPage, 'id' | 'name' | 'frames'>[];
-  pageId?: string;
-  onOpenPage?: (id: string) => void;
-  onAddPage?: () => void;
-  /** Folds both side panels away (the top bar's button brings them back). */
-  onCollapse?: () => void;
-  onRenamePage?: (id: string, name: string) => void;
-  /** Right-click on a page's row: its menu (rename, duplicate, delete) at the pointer. */
-  onPageMenu?: (id: string, at: { x: number; y: number }) => void;
-  /** A page row dragged above another (or to the end, `null`). */
-  onMovePage?: (id: string, before: string | null) => void;
-  /** A page to start renaming now (from its menu). */
-  renamingPage?: string | null;
-  onRenamingPageStarted?: () => void;
   /** Figma's Collapse layers (⌥L): each change folds every group. */
   collapseSignal?: number;
 };
@@ -177,20 +161,14 @@ function LayersPanelView({
   onTogglePicture,
   onPickPicture,
   pictureSelected = false,
+  collapseSignal = 0,
   pages,
   pageId,
-  onOpenPage,
-  onAddPage,
-  onCollapse,
-  onRenamePage,
-  onPageMenu,
-  onMovePage,
-  renamingPage = null,
-  onRenamingPageStarted,
-  collapseSignal = 0,
+  ...pagesProps
 }: Props) {
-  const [pagesOpen, setPagesOpen] = useState(true);
-  const [pageDrag, setPageDrag] = useState<{ id: string; over: string | null } | null>(null);
+  const [layersOpen, toggleLayers] = useFold('mvs-layers-fold');
+  // A layer to rename is in view, whatever was folded.
+  if (renaming !== null && !layersOpen) toggleLayers(true);
   // The icon row clicked last: where a Shift-click run starts.
   const anchor = useRef<string | null>(null);
   const frameClick = (e: React.MouseEvent, id: string, plain: () => void) => {
@@ -433,7 +411,7 @@ function LayersPanelView({
         if (!/(auto|scroll)/.test(getComputedStyle(box).overflowY)) continue;
         const r = box.getBoundingClientRect();
         if (ev.clientY > r.bottom - 28) box.scrollTop += 12;
-        else if (ev.clientY < r.top + 90) box.scrollTop -= 12;
+        else if (ev.clientY < r.top + 28) box.scrollTop -= 12;
         break;
       }
       const row = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-frame-id]');
@@ -650,102 +628,16 @@ function LayersPanelView({
   };
 
   return (
-    <aside className="mvs-left" aria-label="Layers">
-      {pages && pageId && (
-        // Figma's Pages: one row per page, the open one marked; + adds one, the chevron folds the list.
-        <div className="mvs-pages">
-          <div className="mvs-pages-head mvs-section-head">
-            <button type="button" className="mvs-pages-toggle" aria-expanded={pagesOpen} onClick={() => setPagesOpen((v) => !v)}>
-              <span>{pagesOpen ? 'Pages' : (pages.find((p) => p.id === pageId)?.name ?? 'Pages')}</span>
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
-                <path d={pagesOpen ? 'M7 10l5 5 5-5' : 'M10 7l5 5-5 5'} />
-              </svg>
-            </button>
-            <div className="mvs-section-actions">
-              <button type="button" className="mvs-side-add" aria-label="New page" onClick={onAddPage}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                  <path d="M12 6v12M6 12h12" />
-                </svg>
-              </button>
-              {onCollapse && (
-                <button type="button" className="mvs-side-add" aria-label="Collapse panels" onClick={onCollapse}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
-                    <path d="M9.5 5v14" />
-                  </svg>
-                </button>
-              )}
-            </div>
-          </div>
-          {pagesOpen && (
-            <div className="mvs-pages-list" role="listbox" aria-label="Pages">
-              {pages.map((p) => {
-                const line = p.id !== pageId && isDivider(p) && renamingPage !== p.id;
-                return (
-                  <div
-                    key={p.id}
-                    role="option"
-                    aria-selected={p.id === pageId}
-                    tabIndex={-1}
-                    draggable
-                    className={`mvs-page${p.id === pageId ? ' is-on' : ''}${pageDrag?.over === p.id && pageDrag.id !== p.id ? ' is-drop' : ''}${line ? ' is-divider' : ''}`}
-                    aria-label={line ? 'Page divider' : undefined}
-                    onClick={() => !line && onOpenPage?.(p.id)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onPageMenu?.(p.id, { x: e.clientX, y: e.clientY });
-                    }}
-                    onDragStart={(e) => {
-                      e.dataTransfer.effectAllowed = 'move';
-                      setPageDrag({ id: p.id, over: null });
-                    }}
-                    onDragOver={(e) => {
-                      if (!pageDrag) return;
-                      e.preventDefault();
-                      if (pageDrag.over !== p.id) setPageDrag({ ...pageDrag, over: p.id });
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (pageDrag) onMovePage?.(pageDrag.id, p.id);
-                      setPageDrag(null);
-                    }}
-                    onDragEnd={() => setPageDrag(null)}
-                  >
-                    <svg
-                      className="mvs-page-check"
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      {p.id === pageId && <path d="M5 12.5l4.5 4.5L19 7.5" />}
-                    </svg>
-                    <RenameLabel
-                      className="mvs-page-name"
-                      value={p.name}
-                      onRename={(n) => onRenamePage?.(p.id, n)}
-                      autoEdit={renamingPage === p.id}
-                      onAutoEdit={onRenamingPageStarted}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-      {/* Layers: a section header like Pages, its search always under it. Sticky, so both stay while the tree scrolls. */}
+    <aside className={`mvs-left${layersOpen ? '' : ' is-layers-folded'}`} aria-label="Layers">
+      {pages && pageId && <PagesPanel {...pagesProps} pages={pages} pageId={pageId} />}
+      {/* Layers: a section header like Pages, its search always under it; the tree scrolls by itself. */}
       <div className="mvs-layers-top">
         <div className="mvs-section-head">
-          <span className="mvs-section-head-title">Layers</span>
+          <SectionToggle open={layersOpen} onToggle={() => toggleLayers()} className="mvs-layers-toggle">
+            Layers
+          </SectionToggle>
         </div>
-        <div className="mvs-layer-search">
+        <div className="mvs-layer-search" hidden={!layersOpen}>
           <label className="mvs-search">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <circle cx="11" cy="11" r="6.5" />
@@ -769,7 +661,7 @@ function LayersPanelView({
         </div>
       </div>
       {/* (frameClick: ⌘-click adds or removes one icon, Shift-click picks the run from the last one clicked.) */}
-      <div ref={listRef} className={`mvs-layers${dragging ? ' is-dragging' : ''}`} role="tree" aria-label="Icon layers">
+      <div ref={listRef} className={`mvs-layers${dragging ? ' is-dragging' : ''}`} role="tree" aria-label="Icon layers" hidden={!layersOpen}>
         {inRuns(
           frames,
           (f) => !q && !!f.free && !looseSets.some((s) => s.frames.includes(f.id)) && oneRow(f.id === activeId ? doc.source : (f.source ?? '')),

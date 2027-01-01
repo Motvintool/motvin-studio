@@ -27,9 +27,9 @@ export function pictured(f: Drawn): { thumb?: StudioFrame; list: StudioFrame[] }
 const SHAPE = 14 / 9;
 const ROOM = 12 / 381;
 
-export function pagePicture(f: Drawn): PagePicture {
-  const { thumb, list } = pictured(f);
-  const all: Pick<StudioFrame, 'id' | 'source' | 'x' | 'y' | 'free'>[] = list.length ? list : [{ id: '', source: f.source, x: 0, y: 0 }];
+type Board = Pick<StudioFrame, 'id' | 'source' | 'x' | 'y' | 'free'>;
+/** Where everything on a page is, and the box round it all. */
+function laidOut(all: Board[], withSets: boolean) {
   // From the back: artboards, then loose layers.
   const placed: Placed[] = [...all.filter((x) => !x.free), ...all.filter((x) => x.free)].map((x) => ({
     id: x.id,
@@ -39,10 +39,26 @@ export function pagePicture(f: Drawn): PagePicture {
     ...iconSize(x.source),
     free: x.free,
   }));
-  const sets = thumb ? [] : setPlaces(placed);
+  const sets = withSets ? setPlaces(placed) : [];
   const boxes = [...placed.map((x) => [x.x, x.y, x.x + x.w, x.y + x.h]), ...sets.filter((s) => !s.home).map((s) => turnedBounds(s.page, s.angle))];
   const [x1, y1] = [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1]))];
   const [x2, y2] = [Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))];
+  return { placed, sets, x1, y1, x2, y2 };
+}
+
+/** A whole page as one drawing, to export: cropped to what's on it. Null: nothing is. */
+export function pageSvg(frames: Board[], bg?: string): { svg: string; w: number; h: number } | null {
+  if (!frames.length) return null;
+  const { placed, sets, x1, y1, x2, y2 } = laidOut(frames, true);
+  const [w, h] = [x2 - x1, y2 - y1];
+  const svg = canvasSvg(placed, [x1, y1, w, h], 'keep', bg ?? 'none', sets);
+  return svg.includes('<g') ? { svg, w, h } : null;
+}
+
+export function pagePicture(f: Drawn): PagePicture {
+  const { thumb, list } = pictured(f);
+  const all: Board[] = list.length ? list : [{ id: '', source: f.source, x: 0, y: 0 }];
+  const { placed, sets, x1, y1, x2, y2 } = laidOut(all, !thumb);
   const [w, h] = [x2 - x1, y2 - y1];
   // How much of the canvas shows, across: all of the page with room round it; a thumbnail edge to edge, another shape cut.
   const wide = thumb ? Math.min(w, h * SHAPE) : Math.max(w / (1 - ROOM * 2), h / (1 / SHAPE - ROOM * 2));

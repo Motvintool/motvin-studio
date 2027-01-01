@@ -4,10 +4,20 @@ import { useEffect, useRef, useState } from 'react';
 import { batchNames, type BatchRename as Rules } from '@/lib/studio/rename';
 
 /**
- * Figma's Rename layers dialog (⌘R with several layers picked): Rename to, Match / Replace with and a live preview of
+ * Figma's Rename layers dialog (⌘R with several layers picked, Rename pages with several pages): Rename to, Match / Replace with and a live preview of
  * the first names. Enter applies, Esc closes.
  */
-export function BatchRename({ names, onApply, onClose }: { names: string[]; onApply: (next: string[]) => void; onClose: () => void }) {
+export function BatchRename({
+  names,
+  what = 'layers',
+  onApply,
+  onClose,
+}: {
+  names: string[];
+  what?: 'layers' | 'pages';
+  onApply: (next: string[]) => void;
+  onClose: () => void;
+}) {
   const [r, setR] = useState<Rules>({ to: '$&', match: '', replace: '', start: 1 });
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -29,14 +39,16 @@ export function BatchRename({ names, onApply, onClose }: { names: string[]; onAp
       <div
         className="mvs-menu-pop mvs-rename-pop"
         role="dialog"
-        aria-label={`Rename ${names.length} layers`}
+        aria-label={`Rename ${names.length} ${what}`}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === 'Escape') onClose();
           else if (e.key === 'Enter') apply();
         }}
       >
-        <div className="mvs-rename-title">Rename {names.length} layers</div>
+        <div className="mvs-rename-title">
+          Rename {names.length} {what}
+        </div>
         {field('Rename to', 'to', first)}
         <div className="mvs-rename-chips">
           {[

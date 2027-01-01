@@ -2179,21 +2179,6 @@ button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
 /* Figma's Pages list, above the layers. */
 .mvs-pages { border-bottom: 1px solid var(--st-line, rgba(255, 255, 255, 0.06)); padding: 4px 0 6px; }
 .mvs-pages-head { display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 8px; height: 32px; }
-.mvs-pages-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 4px 6px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.mvs-pages-toggle:hover { background: var(--st-menu-hover, rgba(255, 255, 255, 0.06)); }
 .mvs-pages-list { display: flex; flex-direction: column; padding: 0 8px; }
 .mvs-page {
   display: flex;
@@ -2208,8 +2193,6 @@ button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
 }
 .mvs-page:hover { background: var(--st-menu-hover, rgba(255, 255, 255, 0.06)); }
 .mvs-page.is-on { color: inherit; }
-.mvs-page.is-drop { box-shadow: inset 0 2px 0 var(--st-accent, #8b5cf6); }
-.mvs-page-check { flex: 0 0 12px; }
 .mvs-page-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A page background sets the canvas ink (Viewport); the bars over the canvas keep the theme's. */
 .mvs-viewport .mvs-toolbar,
@@ -2455,22 +2438,71 @@ button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
 /* Left panel, like Figma's: Pages and Layers are matching sections. Each has a 12px medium title and its action at
    the right. Side padding like Framer's: the search box, the rows and the line between the sections all start and end
    10px from the panel's edges, the titles 5px further in. */
-.mvs-app .mvs-left .mvs-section-head { display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 7px 0 15px; }
-.mvs-app .mvs-left .mvs-section-head-title,
-.mvs-app .mvs-left .mvs-pages-toggle { font-size: 12px; font-weight: 500; color: var(--mvs-ink); }
-.mvs-app .mvs-left .mvs-pages-toggle { gap: 4px; padding: 0; margin: 0; }
-.mvs-app .mvs-left .mvs-pages-toggle:hover { background: none; }
-.mvs-app .mvs-left .mvs-pages-toggle svg { color: var(--mvs-muted); transition: color var(--mvs-ease); }
-.mvs-app .mvs-left .mvs-pages-toggle:hover svg { color: var(--mvs-ink); }
-.mvs-app .mvs-left .mvs-pages { position: relative; padding: 2px 0 9px; border-bottom: 0; }
+.mvs-app .mvs-left .mvs-section-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 7px 0 15px; }
+.mvs-app .mvs-left { display: flex; flex-direction: column; overflow: hidden; }
+.mvs-app .mvs-left .mvs-pages { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; padding: 2px 0 9px; border-bottom: 0; }
 .mvs-app .mvs-left .mvs-pages::after { content: ''; position: absolute; inset: auto 10px 0; height: 1px; background: var(--mvs-edge); }
 .mvs-app .mvs-left .mvs-side-add { border: 0; margin: 0 0 0 auto; }
 .mvs-app .mvs-left .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
 /* Layers header and its search stay put while the tree scrolls. */
-.mvs-app .mvs-left .mvs-layers-top { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--st-surface); }
+.mvs-app .mvs-left .mvs-layers-top { flex: none; padding-top: 2px; }
 .mvs-app .mvs-left .mvs-layers-top .mvs-layer-search { position: static; padding: 2px 10px 8px; border-bottom: 0; }
-.mvs-app .mvs-left .mvs-layers { padding: 0 10px 8px; }
-.mvs-app .mvs-left .mvs-pages-list { padding: 0 10px; }
+/* Each list scrolls by itself. Its thin bar keeps to the 10px at the right, so rows never change width, and shows under the pointer. */
+.mvs-app .mvs-left .mvs-layers,
+.mvs-app .mvs-left .mvs-pages-list { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: auto; scrollbar-gutter: stable; }
+.mvs-app .mvs-left .mvs-layers { flex: 1 1 0; min-height: 100px; padding: 0 0 8px 10px; }
+.mvs-app .mvs-left .mvs-pages-list { gap: 1px; flex: 0 1 auto; min-height: 30px; max-height: var(--mvs-pages-h, 40vh); padding: 0 0 0 10px; }
+.mvs-app .mvs-left.is-layers-folded .mvs-pages-list { max-height: none; }
+.mvs-app .mvs-left.is-layers-folded .mvs-pages-resizer { display: none; }
+.mvs-app .mvs-left [hidden] { display: none; }
+.mvs-app .mvs-left .mvs-layers::-webkit-scrollbar,
+.mvs-app .mvs-left .mvs-pages-list::-webkit-scrollbar { width: 10px; background: transparent; }
+.mvs-app .mvs-left .mvs-layers::-webkit-scrollbar-thumb,
+.mvs-app .mvs-left .mvs-pages-list::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 5px; background: transparent content-box; }
+.mvs-app .mvs-left .mvs-layers:hover::-webkit-scrollbar-thumb,
+.mvs-app .mvs-left .mvs-pages-list:hover::-webkit-scrollbar-thumb { background-color: rgba(127, 127, 127, 0.5); }
+@supports not selector(::-webkit-scrollbar) {
+  .mvs-app .mvs-left .mvs-layers,
+  .mvs-app .mvs-left .mvs-pages-list { scrollbar-width: thin; scrollbar-gutter: auto; padding-right: 10px; }
+}
+/* The line between Pages and Layers drags, like Figma's. */
+.mvs-app .mvs-pages-resizer { position: absolute; inset: auto 0 -5px; z-index: 3; height: 10px; cursor: row-resize; touch-action: none; outline: none; }
+.mvs-app .mvs-pages-resizer:focus-visible { box-shadow: inset 0 -5px 0 -3px var(--mvs-accent); }
+/* A section's title folds it; the chevron, in the margin, shows under the pointer and while folded. */
+.mvs-app .mvs-left .mvs-section-toggle { position: relative; display: flex; align-items: center; min-width: 0; height: 24px; padding: 0; border: 0; background: none; color: var(--mvs-ink); font: inherit; font-size: 12px; font-weight: 500; cursor: default; }
+.mvs-app .mvs-left .mvs-section-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-left .mvs-section-toggle svg { position: absolute; left: -12px; opacity: 0; color: var(--mvs-muted); }
+.mvs-app .mvs-left .mvs-section-head:hover .mvs-section-toggle svg,
+.mvs-app .mvs-left .mvs-section-toggle:focus-visible svg,
+.mvs-app .mvs-left .mvs-section-toggle[aria-expanded="false"] svg { opacity: 1; }
+/* Page rows: names sit 10px inside the row. The open one is filled in (not bold: its name would jump as it's clicked); picked ones, and the one whose menu is open, in the accent. */
+.mvs-app .mvs-left .mvs-page { position: relative; flex: none; padding: 0 10px; color: var(--mvs-ink); user-select: none; outline: none; }
+.mvs-app .mvs-left .mvs-page.is-on { background: var(--mvs-field); }
+.mvs-app .mvs-left .mvs-page.is-picked { background: var(--mvs-accent-soft); }
+.mvs-app .mvs-left .mvs-page.is-divider:hover:not(.is-picked) { background: none; }
+/* A divider: its title, then the line, then how many pages it folds away. A long title is cut short and leaves some line. */
+.mvs-app .mvs-left .mvs-page-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tint, var(--mvs-muted)); }
+.mvs-app .mvs-left .mvs-page-line { flex: 1 0 24px; height: 1px; margin-bottom: 1px; background: var(--tint, var(--st-line, rgba(127, 127, 127, 0.3))); }
+.mvs-app .mvs-left .is-tinted .mvs-page-line { opacity: 0.55; }
+.mvs-app .mvs-left .mvs-page-count { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--mvs-muted); }
+.mvs-app .mvs-left .mvs-page-fold { position: absolute; left: -4px; display: grid; place-items: center; width: 14px; height: 30px; padding: 0; border: 0; background: none; color: var(--mvs-muted); opacity: 0; }
+.mvs-app .mvs-left .mvs-page:hover .mvs-page-fold,
+.mvs-app .mvs-left .mvs-page.is-folded .mvs-page-fold { opacity: 1; }
+.mvs-app .mvs-left .mvs-page-fold:hover { color: var(--mvs-ink); }
+.mvs-app .mvs-left .mvs-page-status { flex: none; width: 8px; height: 8px; margin-left: auto; border-radius: 50%; }
+.mvs-app .mvs-page-swatch { box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%; }
+.mvs-app .mvs-page-swatch:not([style]) { border: 1.5px solid var(--mvs-muted); }
+/* The colour list: dot, name, and the tick at the right. */
+.mvs-app .mvs-menu-item:has(.mvs-page-swatch) .mvs-menu-icon { margin-right: 4px; }
+.mvs-app .mvs-menu-item:has(.mvs-page-swatch) .mvs-menu-check { order: 1; margin: 0 0 0 auto; }
+/* Naming a page: the box is the whole row, like Figma's. */
+.mvs-app .mvs-left .mvs-page .mvs-rename { box-sizing: border-box; field-sizing: fixed; flex: none; width: calc(100% + 20px); max-width: none; height: 30px; margin: 0 -10px; padding: 0 9px; border-width: 1px; border-radius: 6px; }
+.mvs-app .mvs-left .mvs-page:focus-visible { box-shadow: inset 0 0 0 1px var(--mvs-accent); }
+.mvs-app .mvs-left .is-moving .mvs-page:hover:not(.is-on, .is-picked) { background: none; }
+/* Where dragged pages, or a Move item, will put them. */
+.mvs-app .mvs-pages-drop { position: absolute; inset-inline: 0; z-index: 3; height: 2px; margin-top: -0.5px; background: var(--mvs-ink); pointer-events: none; }
+.mvs-app .mvs-pages-find { flex: none; padding: 2px 10px 8px; }
+.mvs-app .mvs-pages-none { margin: 0; padding: 7px 10px; font-size: 12px; color: var(--mvs-muted); }
 .mvs-app .mvs-left .mvs-section-head .mvs-side-add { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); }
 .mvs-app .mvs-left .mvs-section-head .mvs-side-add:hover,
 .mvs-app .mvs-left .mvs-section-head .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
@@ -2972,17 +3004,6 @@ body .mvs-app .mvs-viewport .mvs-canvas .mvs-swap-dot { cursor: grab; }
 .mvs-app .mvs-lib-head { display: flex; align-items: center; justify-content: space-between; }
 .mvs-app .mvs-lib-none { margin: 0; padding: 7px 0; font-size: 12px; opacity: 0.6; }
 
-/* A page divider (a page named with dashes): a line between pages, like Figma's. */
-.mvs-page.is-divider { position: relative; cursor: default; }
-.mvs-page.is-divider > * { visibility: hidden; }
-.mvs-page.is-divider::after {
-  content: '';
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  top: 50%;
-  border-top: 1px solid var(--st-line, rgba(127, 127, 127, 0.3));
-}
 /* The layout guide style an artboard uses: its name and Detach. */
 .mvs-layout-style { display: flex; align-items: center; gap: 4px; }
 .mvs-layout-style .mvs-field { flex: 1; min-width: 0; }
@@ -3085,8 +3106,6 @@ body .mvs-app .mvs-viewport.is-cur-text .mvs-world :not(.mvs-frame-label, .mvs-f
 /* ------------------------------------------------- polish (QA, Dec 2026) */
 /* The vector-edit bar never runs past a narrow window. */
 .mvs-app .mvs-vectorbar { max-width: calc(100vw - 24px); overflow-x: auto; }
-/* The Pages list keeps its share of the panel; a long list scrolls. */
-.mvs-app .mvs-pages-list { max-height: 40vh; overflow-y: auto; }
 /* A long right-click menu shows that it scrolls. */
 .mvs-app .mvs-context { scrollbar-width: thin; }
 /* Toolbar carets focus in the accent, like the tools. */

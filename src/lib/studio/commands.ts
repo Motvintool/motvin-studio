@@ -6,6 +6,7 @@ import { applyEdits, attr, LOCK_ATTR, nameOf, parseSvg, removeAttrEdit, setAttrE
 import { makeSymbol } from './symbols';
 import type { StudioFile, StudioPage } from './files';
 import { firstPageOf } from './firstPage';
+import { isDivider } from './pageList';
 import { normalizePath } from './vector';
 
 /** Figma's smaller menu commands: rotate by a quarter, pack, unlock all, delete a point leaving a gap, smooth join… */
@@ -233,10 +234,6 @@ export function stepFrame(frames: { id: string; x: number; y: number; w: number;
   if (i < 0) return order[back ? order.length - 1 : 0].id;
   return order[(i + (back ? -1 : 1) + order.length) % order.length].id;
 }
-
-/** Figma's page divider: a page named with dashes only and nothing on it is drawn as a line between pages. */
-export const DIVIDER_NAME = '---';
-export const isDivider = (p: Pick<StudioPage, 'name' | 'frames'>) => p.frames.length === 0 && /^[-–—]{2,}$/.test(p.name.trim());
 
 /** The page above or below the open one (PageUp / PageDown), dividers left out. */
 export function stepPage(pages: StudioPage[], open: string, back: boolean): string | null {

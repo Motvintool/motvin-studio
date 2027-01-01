@@ -12,6 +12,8 @@ export type MenuItem =
       title?: string;
       shortcut?: string;
       onSelect: () => void;
+      /** The pointer came onto this row, or left it (to show what it would do). */
+      onPoint?: (on: boolean) => void;
       disabled?: boolean;
       checked?: boolean;
       icon?: ReactNode;
@@ -78,7 +80,11 @@ export function MenuList({ items, onDone, at }: { items: MenuItem[]; onDone: () 
           <button
             key={`${item.label}${k}`}
             type="button"
-            onPointerEnter={() => setSub(null)}
+            onPointerEnter={() => {
+              setSub(null);
+              item.onPoint?.(true);
+            }}
+            onPointerLeave={item.onPoint && (() => item.onPoint!(false))}
             role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
             aria-checked={item.checked}
             className={`mvs-menu-item${at === item ? ' is-at' : ''}`}

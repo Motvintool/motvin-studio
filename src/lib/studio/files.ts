@@ -89,6 +89,10 @@ export type StudioPage = {
   name: string;
   frames: StudioFrame[];
   bg?: string;
+  /** A divider's colour (one of `DIVIDER_COLOURS`). */
+  tint?: string;
+  /** How far the work on it is (one of `PAGE_STATUSES`): a dot after its name. */
+  status?: string;
   /** Its artboards are still in Google Drive (this part of the .mot): they come down when the page is opened. */
   away?: [number, number];
 };

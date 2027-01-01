@@ -1,5 +1,5 @@
 /**
- * Which page a file opens on: its first, like Figma's; a refresh (or a newer copy coming in while it's open) stays on
+ * Which page a file opens on: the one a link to a page asks for, else its first, like Figma's; a refresh (or a newer copy coming in while it's open) stays on
  * the page you were on. Kept for this browser tab only.
  */
 import { firstPageOf } from './firstPage';
@@ -24,9 +24,20 @@ function kept(): { file: string; page: string } | null {
   }
 }
 
+/** `?page=` in a link to a page (Copy link to page). */
+const ASKED = 'page';
+export const pageLink = (fileAddress: string, page: string) => `${fileAddress}?${ASKED}=${encodeURIComponent(page)}`;
+const asked = () => (typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get(ASKED));
+
 /** The editor is on this page of the file now. */
 export function noteOpenPage(file: string, page: string) {
   kept();
+  // A link's page is open: from here the address is the file's own, so a refresh stays on the page you went on to.
+  if (asked() !== null) {
+    const to = new URL(window.location.href);
+    to.searchParams.delete(ASKED);
+    window.history.replaceState(window.history.state, '', to);
+  }
   try {
     sessionStorage.setItem(KEY, JSON.stringify({ file, page }));
   } catch {
@@ -54,6 +65,8 @@ function forget() {
 
 export function pageToOpen(f: Pick<StudioFile, 'id' | 'pages' | 'pageId'>): string | undefined {
   const last = kept();
+  const link = asked();
+  if (link !== null && f.pages?.some((p) => p.id === link)) return link;
   if (last?.file === f.id && f.pages?.some((p) => p.id === last.page)) return last.page;
   return firstPageOf(f)?.id;
 }
