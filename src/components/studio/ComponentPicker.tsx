@@ -36,7 +36,7 @@ const Mark = () => (
     <path d="M12 3.5l2.6 2.6L12 8.7 9.4 6.1zM17.9 9.4l2.6 2.6-2.6 2.6-2.6-2.6zM6.1 9.4L8.7 12l-2.6 2.6L3.5 12zM12 15.3l2.6 2.6-2.6 2.6-2.6-2.6z" />
   </svg>
 );
-const Tile = ({ c }: { c: ComponentRow }) => (
+export const Tile = ({ c }: { c: ComponentRow }) => (
   <span className="mvs-comp-tile">
     {/* -- a drawing made here, nothing to load */}
     {c.thumb ? <img src={c.thumb} alt="" draggable={false} /> : <Mark />}

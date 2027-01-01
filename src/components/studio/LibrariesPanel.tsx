@@ -1,9 +1,24 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { bringLibraries } from '@/lib/studio/fileDown';
 import { getLibraries, listLibraries, onFilesChange, publishLibrary } from '@/lib/studio/files';
-import { emptyLibrary, libraryInfo, sameLibrary, type Library, type LibraryInfo } from '@/lib/studio/libraries';
+import {
+  emptyLibrary,
+  LIB_KINDS,
+  libraryChanges,
+  libraryInfo,
+  libraryItems,
+  libraryWithout,
+  sameLibrary,
+  type LibComponent,
+  type LibItem,
+  type Library,
+  type LibraryInfo,
+} from '@/lib/studio/libraries';
+import type { ColourStyle } from '@/lib/studio/styles';
+import { resolveValue, typeOf, type Variables } from '@/lib/studio/variables';
+import { thumbOf, Tile } from './ComponentPicker';
 import { Section } from './EditPanel';
 
 const PAGE = 20;
@@ -18,6 +33,172 @@ const holds = (i: LibraryInfo) =>
   ]
     .filter(Boolean)
     .join(', ') || 'Nothing yet';
+
+const day = (at: number) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+/** "1 new, 2 changed". */
+const news = (c: ReturnType<typeof libraryChanges>) =>
+  [c.added.length && `${c.added.length} new`, c.changed.length && `${c.changed.length} changed`, c.removed.length && `${c.removed.length} removed`]
+    .filter(Boolean)
+    .join(', ');
+
+const Chevron = ({ open }: { open: boolean }) => (
+  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+    <path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} />
+  </svg>
+);
+
+/** What a thing looks like: a component's drawing, a colour, or a letter for the rest. */
+function Look({ item, vars }: { item: LibItem; vars: Variables }) {
+  const thumb = useMemo(() => {
+    if (item.kind !== 'Components') return undefined;
+    const c = item.thing as LibComponent;
+    return thumbOf({ inner: c.inner, name: c.name, defs: c.defs && new Map(c.defs), look: c.look });
+  }, [item]);
+  if (item.kind === 'Components') return <Tile c={{ key: item.id, name: item.name, where: '', thumb }} />;
+  const value = item.kind === 'Variables' ? resolveValue(vars, item.id) : (item.thing as ColourStyle).color;
+  const isColour =
+    typeof value === 'string' && (item.kind === 'Styles' || (item.kind === 'Variables' && typeOf(item.thing as Variables['vars'][number]) === 'color'));
+  return (
+    <span className="mvs-lib-look" style={isColour ? { background: value } : undefined}>
+      {isColour
+        ? ''
+        : item.kind === 'Brushes'
+          ? '~'
+          : item.kind === 'Variables'
+            ? typeof value === 'number'
+              ? '#'
+              : typeof value === 'boolean'
+                ? '?'
+                : 'T'
+            : 'font' in item.thing
+              ? 'Ag'
+              : 'fx'}
+    </span>
+  );
+}
+
+type Tag = 'New' | 'Changed' | 'Will be removed';
+/** What publishing does to a thing: a coloured dot, its words under the pointer. */
+const Dot = ({ tag }: { tag: Tag }) => <span className={`mvs-lib-dot is-${tag.split(' ').pop()!.toLowerCase()}`} role="img" aria-label={tag} title={tag} />;
+/** "+2" in the dots' colour, its words under the pointer. */
+const Sum = ({ is, sign, n }: { is: 'new' | 'changed' | 'removed'; sign: string; n: number }) => (
+  <span className={`mvs-lib-sum is-${is}`} role="img" aria-label={`${n} ${is}`} title={`${n} ${is}`}>
+    {sign}
+    {n}
+  </span>
+);
+/** Rows shown of each kind before Show more (a big icon file has thousands). */
+const ROWS = 30;
+/** A library's things by kind. With `skip`: ticks to choose them by. */
+function Things({
+  library,
+  skip,
+  onSkip,
+  tags,
+  places,
+}: {
+  library: Library;
+  skip?: Set<string>;
+  onSkip?: (next: Set<string>) => void;
+  tags?: Map<string, Tag>;
+  places?: Map<string, string>;
+}) {
+  const [words, setWords] = useState('');
+  const [more, setMore] = useState<Record<string, number>>({});
+  const items = useMemo(() => libraryItems(library), [library]);
+  /** Names more than one thing has: those say their page as well. */
+  const twice = useMemo(() => {
+    const seen = new Set<string>();
+    return new Set(items.filter((i) => seen.size === seen.add(i.name).size).map((i) => i.name));
+  }, [items]);
+  const q = words.trim().toLowerCase();
+  const found = q ? items.filter((i) => i.name.toLowerCase().includes(q)) : items;
+  const set = (ids: string[], on: boolean) => {
+    const next = new Set(skip);
+    for (const id of ids)
+      if (on) next.delete(id);
+      else next.add(id);
+    onSkip?.(next);
+  };
+  /** One tick for several: half-ticked when only some are. */
+  const all = (list: LibItem[], label: string) => {
+    const on = list.filter((i) => !skip?.has(i.id)).length;
+    return (
+      <label className="mvs-check">
+        <input
+          type="checkbox"
+          checked={on === list.length}
+          ref={(el) => {
+            if (el) el.indeterminate = on > 0 && on < list.length;
+          }}
+          onChange={(e) =>
+            set(
+              list.map((i) => i.id),
+              e.target.checked,
+            )
+          }
+        />
+        <span>{label}</span>
+      </label>
+    );
+  };
+  return (
+    <div className="mvs-lib-things">
+      {items.length > 8 && (
+        <input
+          className="mvs-field"
+          placeholder="Find in this library"
+          aria-label="Find in this library"
+          spellCheck={false}
+          value={words}
+          onChange={(e) => setWords(e.target.value)}
+        />
+      )}
+      {skip && new Set(found.map((i) => i.kind)).size > 1 && <div className="mvs-lib-kind">{all(found, q ? 'Everything found' : 'Everything')}</div>}
+      {LIB_KINDS.map((kind) => {
+        const list = found.filter((i) => i.kind === kind);
+        if (!list.length) return null;
+        const shown = list.slice(0, more[kind] ?? ROWS);
+        return (
+          <div key={kind} role="group" aria-label={kind}>
+            <div className="mvs-lib-kind">
+              {skip ? all(list, kind) : <b>{kind}</b>}
+              <em>{skip ? `${list.filter((i) => !skip.has(i.id)).length} of ${list.length}` : list.length}</em>
+            </div>
+            {shown.map((i) => {
+              const row = (
+                <>
+                  <Look item={i} vars={library.variables} />
+                  <span className="mvs-lib-name">
+                    {i.name}
+                    {twice.has(i.name) && places?.has(i.id) && <small>{places.get(i.id)}</small>}
+                  </span>
+                  {tags?.has(i.id) && <Dot tag={tags.get(i.id)!} />}
+                </>
+              );
+              return skip ? (
+                <label key={i.id} className={`mvs-check mvs-lib-thing${skip.has(i.id) ? ' is-off' : ''}`}>
+                  <input type="checkbox" checked={!skip.has(i.id)} onChange={(e) => set([i.id], e.target.checked)} />
+                  {row}
+                </label>
+              ) : (
+                <div key={i.id} className="mvs-lib-thing">
+                  {row}
+                </div>
+              );
+            })}
+            {list.length > shown.length && (
+              <button type="button" className="mvs-side-btn mvs-side-btn--wide" onClick={() => setMore((m) => ({ ...m, [kind]: shown.length + 100 }))}>
+                Show more ({list.length - shown.length})
+              </button>
+            )}
+          </div>
+        );
+      })}
+      {!found.length && <p className="mvs-lib-none">{q ? 'Nothing matches.' : 'Nothing in it.'}</p>}
+    </div>
+  );
+}
 
 /** The libraries a file uses that were published again (or are gone) since it took them. */
 export function useLibraryNews(owner: string, used: Library[]): { fresh: Library[] } {
@@ -89,6 +270,7 @@ export function LibrariesPanel({
   owner,
   fileId,
   make,
+  places,
   used,
   fresh,
   onUse,
@@ -100,6 +282,8 @@ export function LibrariesPanel({
   fileId: string;
   /** What this file would publish now. */
   make: () => Library;
+  /** The page each component is on. */
+  places: () => Map<string, string>;
   used: Library[];
   fresh: Library[];
   /** The libraries this file uses from now on. */
@@ -113,6 +297,7 @@ export function LibrariesPanel({
   const [found, setFound] = useState<{ items: LibraryInfo[]; total: number } | null>(null);
   const [mine, setMine] = useState<Library | null | undefined>(undefined);
   const [draft] = useState(make);
+  const [pageOf] = useState(places);
   const load = useCallback(() => {
     void listLibraries({ owner, search: query, not: fileId, limit: shown })
       .then(setFound)
@@ -125,14 +310,50 @@ export function LibrariesPanel({
     load();
     return onFilesChange(load);
   }, [load]);
-  const info = libraryInfo(draft);
+  /** What's left unticked: as it was published, until something is changed here. */
+  const [touched, setTouched] = useState<Set<string> | null>(null);
+  const skip = useMemo(() => touched ?? new Set(mine?.skip), [touched, mine]);
+  const chosen = useMemo(() => libraryWithout(draft, [...skip]), [draft, skip]);
+  const [note, setNote] = useState('');
+  const [choosing, setChoosing] = useState(false);
+  /** The library whose things are on show. */
+  const [inside, setInside] = useState<{ id: string; library: Library | null } | null>(null);
+  const changes = useMemo(() => (mine ? libraryChanges(mine, chosen) : null), [mine, chosen]);
+  const tags = useMemo(
+    () =>
+      new Map<string, Tag>([
+        ...(changes?.added ?? []).map((i) => [i.id, 'New'] as const),
+        ...(changes?.changed ?? []).map((i) => [i.id, 'Changed'] as const),
+        ...(changes?.removed ?? []).map((i) => [i.id, 'Will be removed'] as const),
+      ]),
+    [changes],
+  );
+  const total = useMemo(() => libraryItems(draft).length, [draft]);
   const nothing = emptyLibrary(draft);
-  const same = !!mine && sameLibrary(mine, draft);
+  const none = emptyLibrary(chosen);
+  const same = !!mine && sameLibrary(mine, chosen);
+  const look = async (id: string) => {
+    if (inside?.id === id) return setInside(null);
+    const had = used.find((u) => u.id === id);
+    setInside({ id, library: had ?? null });
+    if (had) return;
+    try {
+      await bringLibraries(owner, [id]);
+      const [l] = await getLibraries(owner, [id]);
+      if (!l) throw new Error('That library is gone');
+      setInside((was) => (was?.id === id ? { id, library: l } : was));
+    } catch (e) {
+      setInside((was) => (was?.id === id ? null : was));
+      onDone((e as Error).message);
+    }
+  };
   const publish = async (library: Library | null) => {
     try {
       const saved = await publishLibrary(owner, fileId, library);
       if (!saved) return onDone('Could not publish this file');
       setMine(library);
+      setNote('');
+      if (library) setTouched(null);
       onDone(library ? (mine ? 'Changes published' : 'Published. Other files can use it now') : 'Unpublished');
     } catch {
       onDone('Could not publish this file');
@@ -176,7 +397,11 @@ export function LibrariesPanel({
         <div className="mvs-lib-row">
           <span>
             <b>This file</b>
-            <em>{nothing ? 'Add a style, variable, component or brush to publish' : holds(info)}</em>
+            <em>
+              {nothing
+                ? 'Add a style, variable, component or brush to publish'
+                : [none ? 'Nothing ticked' : holds(libraryInfo(chosen)), mine && `published ${day(mine.at)}`].filter(Boolean).join(' · ')}
+            </em>
           </span>
           {mine && (
             <button type="button" className="mvs-side-btn" onClick={() => void publish(null)}>
@@ -184,11 +409,56 @@ export function LibrariesPanel({
             </button>
           )}
           {mine !== undefined && (
-            <button type="button" className="mvs-side-btn mvs-side-btn--primary" disabled={nothing || same} onClick={() => void publish(draft)}>
+            <button
+              type="button"
+              className="mvs-side-btn mvs-side-btn--primary"
+              disabled={none || same}
+              onClick={() => void publish({ ...chosen, at: Date.now(), ...(note.trim() ? { note: note.trim() } : {}) })}
+            >
               {same ? 'Published' : mine ? 'Publish changes' : 'Publish'}
             </button>
           )}
         </div>
+        {!nothing && mine !== undefined && (
+          <div className="mvs-lib-choose">
+            <button type="button" className="mvs-lib-more" aria-expanded={choosing} onClick={() => setChoosing(!choosing)}>
+              <Chevron open={choosing} />
+              Choose what to publish
+              <em>
+                {changes && news(changes) ? (
+                  // (Says what the dots in the list mean.)
+                  <>
+                    {changes.added.length > 0 && <Sum is="new" sign="+" n={changes.added.length} />}
+                    {changes.changed.length > 0 && <Sum is="changed" sign="~" n={changes.changed.length} />}
+                    {changes.removed.length > 0 && <Sum is="removed" sign="−" n={changes.removed.length} />}
+                  </>
+                ) : (
+                  skip.size > 0 && `${total - libraryItems(chosen).length} left out`
+                )}
+              </em>
+            </button>
+            {choosing && <Things library={draft} skip={skip} onSkip={setTouched} tags={tags} places={pageOf} />}
+            {choosing && changes && changes.removed.some((i) => !skip.has(i.id)) && (
+              <p className="mvs-lib-none">
+                Deleted from this file:{' '}
+                {changes.removed
+                  .filter((i) => !skip.has(i.id))
+                  .map((i) => i.name)
+                  .join(', ')}
+              </p>
+            )}
+            {mine && !same && !none && (
+              <input
+                className="mvs-field"
+                placeholder="What changed? (optional)"
+                aria-label="What changed"
+                maxLength={200}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            )}
+          </div>
+        )}
         <input
           autoFocus
           className="mvs-field"
@@ -200,23 +470,47 @@ export function LibrariesPanel({
             setShown(PAGE);
           }}
         />
+        {fresh.length > 1 && (
+          <button type="button" className="mvs-side-btn mvs-side-btn--wide mvs-side-btn--primary" onClick={() => onUpdate(fresh)}>
+            Update all {fresh.length}
+          </button>
+        )}
         <div className="mvs-lib-list">
           {rows.map(({ info: i, on }) => {
             const next = fresh.find((l) => l.id === i.id);
+            const have = next && used.find((u) => u.id === i.id);
+            const isOpen = inside?.id === i.id;
             return (
-              <div key={i.id} className="mvs-lib-row">
-                <span>
-                  <b>{i.name}</b>
-                  <em>{holds(i)}</em>
-                </span>
-                {next && (
-                  <button type="button" className="mvs-side-btn mvs-side-btn--primary" onClick={() => onUpdate([next])}>
-                    Update
+              <div key={i.id} className="mvs-lib-item">
+                <div className="mvs-lib-row">
+                  <button type="button" className="mvs-lib-peek" aria-expanded={isOpen} aria-label={`What’s in ${i.name}`} onClick={() => void look(i.id)}>
+                    <Chevron open={isOpen} />
+                    <span>
+                      <b>{i.name}</b>
+                      <em>{have ? `Update: ${news(libraryChanges(have, next)) || 'small changes'}` : `${holds(i)} · ${day(i.at)}`}</em>
+                    </span>
                   </button>
-                )}
-                <button type="button" className="mvs-side-btn" onClick={() => (on ? onUse(used.filter((u) => u.id !== i.id)) : void add(i.id))}>
-                  {on ? 'Remove' : 'Add'}
-                </button>
+                  {next && (
+                    <button type="button" className="mvs-side-btn mvs-side-btn--primary" onClick={() => onUpdate([next])}>
+                      Update
+                    </button>
+                  )}
+                  <button type="button" className="mvs-side-btn" onClick={() => (on ? onUse(used.filter((u) => u.id !== i.id)) : void add(i.id))}>
+                    {on ? 'Remove' : 'Add'}
+                  </button>
+                </div>
+                {next?.note && <p className="mvs-lib-none">“{next.note}”</p>}
+                {isOpen &&
+                  (inside.library ? (
+                    <>
+                      <Things library={inside.library} />
+                      <a className="mvs-lib-open" href={`/studio/icon/${i.id}`} target="_blank" rel="noreferrer">
+                        Open file
+                      </a>
+                    </>
+                  ) : (
+                    <p className="mvs-lib-none">Opening…</p>
+                  ))}
               </div>
             );
           })}

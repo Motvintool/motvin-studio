@@ -151,7 +151,7 @@ import { BLEND_MODES, blendOf, logoColors, setBlend as setBlendMode, type ArrowS
 import { setFxOpen, setPaintOpen } from './paintEditing';
 import { ContextMenu, type MenuItem } from './MenuBar';
 import { pickRows } from './MenuBar';
-import { ComponentsList, SortList, type ComponentRow } from './ComponentPicker';
+import { SortList } from './ComponentPicker';
 import { KIND_ICONS } from './kindIcons';
 import type { Slot } from '@/lib/studio/instanceEdits';
 import { turnPoint } from '@/lib/studio/setBox';
@@ -266,14 +266,6 @@ type Props = {
   artboards?: ReactNode;
   /** The picked main component or instance, like Figma's component section. */
   component?: ComponentTools | null;
-  /** Every component in the file (Figma's Assets): click one to place an instance. */
-  componentList?: ComponentRow[];
-  /** One dragged onto the canvas (`swap`: ⌥, in place of the instance there). */
-  onDropComponent?: (key: string, x: number, y: number, swap: boolean) => void;
-  onOverComponent?: (x: number, y: number, on: boolean) => void;
-  /** Goes up each time the list is asked for (⌥2). */
-  assetsAsk?: number;
-  onInsertComponent?: (key: string) => void;
   /** A set or one of its variants picked: it goes by the set's name, like Figma's. */
   setTitle?: string;
   /** Where X and Y count from: a variant's set, like Figma's. */
@@ -290,8 +282,6 @@ type Props = {
   styles?: StyleTools;
   /** The brushes made in this file (and its libraries'). */
   brushes?: BrushTools;
-  /** The Libraries section, shown with nothing picked. */
-  libraries?: ReactNode;
   /** Colour variables, like Figma's (bind a fill or stroke, create, open the table, artboard modes). */
   variables?: VarTools;
   /** Size variants of the open artboard (a Figma-like variant set for icons): its sizes, add one, open one. */
@@ -441,12 +431,6 @@ export type PanelMode = 'edit' | 'code';
 export function EditPanel(props: Props) {
   // Edit mode keeps its tabs: Edit (the controls) and Assets (downloads). Code mode shows the code views.
   const [tab, setTab] = useState<'edit' | 'assets'>('edit');
-  // ⌥2 asks for the components: they're in the Edit tab.
-  const [asked, setAsked] = useState(props.assetsAsk);
-  if (asked !== props.assetsAsk) {
-    setAsked(props.assetsAsk);
-    setTab('edit');
-  }
   if (props.mode === 'code') {
     return (
       <aside className="mvs-side" aria-label="Code panel">
@@ -568,17 +552,11 @@ function EditTab({
   styles,
   variables,
   component,
-  componentList,
   quick,
   setTitle,
   posFrom = [0, 0],
   posTurn,
   brushes,
-  libraries,
-  onInsertComponent,
-  onDropComponent,
-  onOverComponent,
-  assetsAsk,
   alsoPicked = 0,
   images,
   layerExport,
@@ -2036,11 +2014,6 @@ function EditTab({
         })()}
 
       {!hasSel && variants && <VariantsSection {...variants} />}
-      {!hasSel && componentList && componentList.length > 0 && onInsertComponent && (
-        <Section title="Components">
-          <ComponentsList list={componentList} onInsert={onInsertComponent} onDrop={onDropComponent} onOver={onOverComponent} focus={assetsAsk} />
-        </Section>
-      )}
 
       {(() => {
         // Figma's arc for an ellipse: start, sweep and ratio make pie slices, rings and gauges.
@@ -2311,7 +2284,6 @@ function EditTab({
       )}
 
       {!hasSel && styles && <StylesSection tools={styles} />}
-      {!hasSel && libraries}
       {!hasSel && root && (
         <LayoutGridSection
           list={parseLayout(attr(root, LAYOUT_ATTR))}
@@ -2659,23 +2631,18 @@ const SPACING_ICONS = {
 
 /**
  * Figma's page panel, shown when nothing is picked on a canvas with no artboard open: the page's background colour,
- * then the file's colour styles and variables (artboard sizes come with the Artboard tool, F).
+ * then the file's colour styles and variables (its components and libraries are in the left panel's Assets; artboard sizes come with the Artboard tool, F).
  */
 export function CanvasPanel({
   bg,
   onBg,
   styles,
   variables,
-  libraries,
-  components,
 }: {
-  /** The file's components, when it has some. */
-  components?: ReactNode;
   bg: string | undefined;
   onBg: (bg: string | null, key: string | null) => void;
   styles: StyleTools | null;
   variables: VarTools | null;
-  libraries?: ReactNode;
 }) {
   const toAssets = useContext(AssetsTab);
   // The canvas's own grey (--st-stage), until the page has a colour.
@@ -2688,10 +2655,8 @@ export function CanvasPanel({
           {bg && <AddRemove kind="remove" label="Reset background" onClick={() => onBg(null, null)} />}
         </Row>
       </Section>
-      {components}
       {variables && <VariablesSection tools={variables} Section={Section} Row={Row} />}
       {styles && <StylesSection tools={styles} />}
-      {libraries}
       {/* Like Figma's Export with nothing picked: the page's artboards and layers, from the Assets tab. */}
       {toAssets && (
         <Section title="Export">

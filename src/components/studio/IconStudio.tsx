@@ -366,7 +366,7 @@ import type { QuickTools } from './QuickActions';
 import { AppMenu, ContextMenu, ToolIcon, type Menu, type MenuItem } from './MenuBar';
 import { ArtboardPresets } from './ArtboardPresets';
 import { CopyButton } from './CopyButton';
-import { LayersPanel, layerNames } from './LayersPanel';
+import { LayersPanel, layerNames, type LeftTab } from './LayersPanel';
 import { BatchRename } from './BatchRename';
 import { FindText } from './FindText';
 import { describe, drawnOf, newComponentKey, pushToMain, SYMBOL_ATTR } from '@/lib/studio/symbols';
@@ -1457,11 +1457,11 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const alsoRef = useRef<{ frame: string; key: string; list: Match[] } | null>(null);
   /** Multi-edit variants is on: the variant it's shown from, and the layers picked there. */
   const [multi, setMulti] = useState<{ key: string; set: string; ids: number[] } | null>(null);
-  /** The component picker (⇧I), and the list in the panel asked for (⌥2). */
+  /** The component picker (⇧I), and the left panel's tab asked for (⌥1, ⌥2). */
   const [insertOpen, setInsertOpen] = useState(false);
   const slotKeyRef = useRef<(() => void) | null>(null);
   const multiKeyRef = useRef<(() => void) | null>(null);
-  const [assetsAsk, setAssetsAsk] = useState(0);
+  const [tabAsk, setTabAsk] = useState<{ tab: LeftTab; n: number }>({ tab: 'All', n: 0 });
   useEffect(() => {
     alsoRef.current = also;
   }, [also]);
@@ -7288,11 +7288,15 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         e.preventDefault();
         setInsertOpen(true);
       } else if (!mod && e.altKey && !e.shiftKey && e.code === 'Digit2') {
-        // ⌥2: the file's components, in the panel.
+        // ⌥2: the left panel's Assets, ready to search.
         e.preventDefault();
-        setPicked([]);
-        setSelection(EMPTY_SELECTION);
-        setAssetsAsk((n) => n + 1);
+        setPanelsCollapsed(false);
+        setTabAsk((was) => ({ tab: 'Assets', n: was.n + 1 }));
+      } else if (!mod && e.altKey && !e.shiftKey && e.code === 'Digit1') {
+        // ⌥1: back to the pages and layers.
+        e.preventDefault();
+        setPanelsCollapsed(false);
+        setTabAsk((was) => ({ tab: 'All', n: was.n + 1 }));
       } else if (!mod && !e.altKey && !e.shiftKey && e.code === 'KeyQ') {
         // Q: multi-edit variants on or off.
         e.preventDefault();
@@ -9157,6 +9161,13 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 owner={file.owner}
                 fileId={file.id}
                 make={makeFileLibrary}
+                places={() =>
+                  new Map(
+                    pagesRef.current.flatMap((p) =>
+                      (p.id === pageRef.current ? syncedFrames() : p.frames).flatMap((f) => [...mastersIn(f)].map(([key]) => [key, p.name] as const)),
+                    ),
+                  )
+                }
                 used={libs}
                 fresh={freshLibs}
                 onUse={(list) => void applyLibraries(list)}
@@ -9466,6 +9477,26 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
               <PanelResizer side="right" shellRef={shellRef} />
               <LayersPanel
                 collapseSignal={collapseSignal}
+                tabAsk={tabAsk}
+                assetsNew={freshLibs.length > 0}
+                assets={(collapse) => (
+                  <>
+                    <Section title="Components" action={collapse}>
+                      {componentRows.length > 0 ? (
+                        <ComponentsList
+                          list={componentRows}
+                          onInsert={insertInstance}
+                          onDrop={dropComponent}
+                          onOver={overFromList}
+                          focus={tabAsk.tab === 'Assets' ? tabAsk.n : 0}
+                        />
+                      ) : (
+                        <p className="mvs-left-none">No components yet. Pick a layer and press {mod === '⌘' ? '⌥⌘K' : 'Ctrl+Alt+K'} to make one.</p>
+                      )}
+                    </Section>
+                    <LibrariesSection used={libs} fresh={freshLibs} onOpen={openLibs} onUpdate={updateLibraries} />
+                  </>
+                )}
                 doc={doc}
                 name={name}
                 frames={emptyBoard ? [] : layerFrames}
@@ -9691,7 +9722,6 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 scaleBy={scaleOn ? scaleSelection : null}
                 styles={styleTools}
                 brushes={brushTools}
-                libraries={<LibrariesSection used={libs} fresh={freshLibs} onOpen={openLibs} onUpdate={updateLibraries} />}
                 variables={varTools}
                 component={
                   selComp
@@ -9794,16 +9824,11 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                       }
                     : null
                 }
-                componentList={componentRows}
-                onDropComponent={dropComponent}
-                onOverComponent={overFromList}
-                assetsAsk={assetsAsk}
                 quick={quick}
                 setTitle={selComp && !many ? compSet?.name : undefined}
                 setPanel={setPanel}
                 posFrom={variantSpot}
                 posTurn={variantTurn}
-                onInsertComponent={insertInstance}
                 alsoPicked={matched ? [...matched.values()].reduce((n, ids) => n + ids.length, 0) : 0}
                 variants={(() => {
                   const base = variantBase(name);
@@ -9821,20 +9846,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                   ) : pictureOn && reference && kind === 'logo' ? (
                     <PictureSection tools={pictureTools!} />
                   ) : emptyBoard || canvasOnly || (tool === 'select' && !picked.length && !sel.ids.length && !sel.point && !sel.frame) ? (
-                    <CanvasPanel
-                      components={
-                        componentRows.length > 0 && (
-                          <Section title="Components">
-                            <ComponentsList list={componentRows} onInsert={insertInstance} onDrop={dropComponent} onOver={overFromList} focus={assetsAsk} />
-                          </Section>
-                        )
-                      }
-                      bg={pageBg}
-                      onBg={setPageBg}
-                      styles={styleTools}
-                      variables={varTools}
-                      libraries={<LibrariesSection used={libs} fresh={freshLibs} onOpen={openLibs} onUpdate={updateLibraries} />}
-                    />
+                    <CanvasPanel bg={pageBg} onBg={setPageBg} styles={styleTools} variables={varTools} />
                   ) : undefined
                 }
                 mode={mode}

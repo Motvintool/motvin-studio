@@ -33,6 +33,10 @@ export type Library = {
   variables: Variables;
   components: LibComponent[];
   brushes: OwnBrush[];
+  /** What the file has but keeps to itself (the things unticked), so they stay unticked next time. */
+  skip?: string[];
+  /** What changed this time, in the publisher's words. */
+  note?: string;
 };
 /** A published file in the list: what it holds, without the things themselves. */
 export type LibraryInfo = LibRef & { at: number; styles: number; variables: number; components: number; brushes: number };
@@ -121,6 +125,63 @@ export const emptyLibrary = (l: Library) => {
   const i = libraryInfo(l);
   return !(i.styles + i.variables + i.components + i.brushes);
 };
+
+/* ---- what's in one, thing by thing */
+
+export const LIB_KINDS = ['Components', 'Styles', 'Variables', 'Brushes'] as const;
+export type LibItem = {
+  id: string;
+  kind: (typeof LIB_KINDS)[number];
+  name: string;
+  thing: LibComponent | ColourStyle | TextStyle | EffectStyle | Variables['vars'][number] | OwnBrush;
+};
+export const libraryItems = (l: Library): LibItem[] => [
+  ...l.components.map((c) => ({ id: c.key, kind: 'Components' as const, name: c.name, thing: c })),
+  ...[...l.styles.colour, ...l.styles.text, ...l.styles.effect].map((s) => ({ id: s.id, kind: 'Styles' as const, name: s.name, thing: s })),
+  ...l.variables.vars.map((v) => ({ id: v.id, kind: 'Variables' as const, name: v.name, thing: v })),
+  ...l.brushes.map((b) => ({ id: b.id, kind: 'Brushes' as const, name: b.name, thing: b })),
+];
+
+/** The library without these. A variable that follows one left out keeps the value it has now. */
+export function libraryWithout(l: Library, skip: string[]): Library {
+  const here = new Set(libraryItems(l).map((i) => i.id));
+  const out = new Set(skip.filter((id) => here.has(id)));
+  const { skip: _skip, ...rest } = l;
+  void _skip;
+  if (!out.size) return rest;
+  const stays = (x: { id: string }) => !out.has(x.id);
+  const vars = l.variables.vars.filter(stays).map((v) => ({
+    ...v,
+    values: Object.fromEntries(
+      Object.entries(v.values).map(([mode, value]) => {
+        if (!('alias' in value) || !out.has(value.alias)) return [mode, value];
+        const plain = resolveValue(l.variables, value.alias);
+        return [mode, v.type === 'string' ? { string: String(plain ?? '') } : (asValue(plain) ?? value)];
+      }),
+    ),
+  }));
+  const used = new Set(vars.map((v) => v.collection));
+  return {
+    ...rest,
+    components: l.components.filter((c) => !out.has(c.key)),
+    styles: { colour: l.styles.colour.filter(stays), text: l.styles.text.filter(stays), effect: l.styles.effect.filter(stays) },
+    variables: { collections: l.variables.collections.filter((c) => used.has(c.id)), vars },
+    brushes: l.brushes.filter(stays),
+    skip: [...out],
+  };
+}
+
+/** What's new, changed and gone in `now` against `was`. */
+export function libraryChanges(was: Library, now: Library): { added: LibItem[]; changed: LibItem[]; removed: LibItem[] } {
+  const before = new Map(libraryItems(was).map((i) => [i.id, i]));
+  const items = libraryItems(now);
+  const still = new Set(items.map((i) => i.id));
+  return {
+    added: items.filter((i) => !before.has(i.id)),
+    changed: items.filter((i) => before.has(i.id) && JSON.stringify(before.get(i.id)!.thing) !== JSON.stringify(i.thing)),
+    removed: [...before.values()].filter((i) => !still.has(i.id)),
+  };
+}
 
 /** The file's own list with what its libraries hold after it. (Its own wins where both have one: a copy of a file.) */
 function join<T extends { id: string; lib?: LibRef }>(list: T[], libs: Library[], of: (l: Library) => T[]): T[] {

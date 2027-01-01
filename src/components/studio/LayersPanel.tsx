@@ -19,7 +19,7 @@ import { outline } from '@/lib/studio/picker';
 import { placedTransform } from './renderTree';
 import { nameOf, attr, CONTAINER_TAGS, kindLabel, LOCK_ATTR, NAME_ATTR, parseSvg, SHAPE_TAGS, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
 import { FRAME_SELECTION, type Selection } from './StudioCanvas';
-import { PagesPanel, SectionToggle, useFold, type PagesProps } from './PagesPanel';
+import { CollapseButton, PagesPanel, SectionToggle, useFold, type PagesProps } from './PagesPanel';
 import { RenameLabel } from './RenameLabel';
 import { canvasHoverId, setLayerHover, subscribeLayerHover } from './layerHover';
 import { BOOL_OFF_ATTR, boolOf } from '@/lib/studio/boolLive';
@@ -33,7 +33,25 @@ import { MASKER_ATTR, maskIsOff } from '@/lib/studio/warp';
  * the selection, drag a row to restack it (or into a group), the eye hides and the padlock locks an element.
  */
 
+/** The panel's tabs: Pages over Layers, the layers alone, or the file's components and libraries. */
+const TABS = ['All', 'Layers', 'Assets'] as const;
+export type LeftTab = (typeof TABS)[number];
+const TAB_KEY = 'mvs-left-tab';
+function readTab(): LeftTab {
+  try {
+    return TABS.find((t) => t === localStorage.getItem(TAB_KEY)) ?? 'All';
+  } catch {
+    return 'All';
+  }
+}
+
 type Props = Partial<PagesProps> & {
+  /** What the Assets tab shows: the file's components and its libraries. */
+  assets?: (collapse: ReactNode) => ReactNode;
+  /** A library has an update: a dot on the Assets tab. */
+  assetsNew?: boolean;
+  /** A tab asked for from the keyboard (`n` goes up each time). */
+  tabAsk?: { tab: LeftTab; n: number };
   doc: SvgDoc;
   name: string;
   /** Every icon in the file, like Figma's frames; the active one shows its layers. */
@@ -162,13 +180,43 @@ function LayersPanelView({
   onPickPicture,
   pictureSelected = false,
   collapseSignal = 0,
+  assets,
+  assetsNew = false,
+  tabAsk,
   pages,
   pageId,
   ...pagesProps
 }: Props) {
-  const [layersOpen, toggleLayers] = useFold('mvs-layers-fold');
-  // A layer to rename is in view, whatever was folded.
-  if (renaming !== null && !layersOpen) toggleLayers(true);
+  const [tab, setTabState] = useState(readTab);
+  const setTab = (next: LeftTab) => {
+    setTabState(next);
+    try {
+      localStorage.setItem(TAB_KEY, next);
+    } catch {
+      /* not remembered */
+    }
+  };
+  const [asked, setAsked] = useState(tabAsk?.n);
+  if (asked !== tabAsk?.n) {
+    setAsked(tabAsk?.n);
+    if (tabAsk) setTab(tabAsk.tab);
+  }
+  const showsLayers = tab !== 'Assets';
+  // A layer or page to rename is in view, whatever tab was open.
+  if ((renaming !== null && !showsLayers) || (pagesProps.renamingPage != null && tab !== 'All')) setTab('All');
+  const [layersUnfolded, toggleLayers] = useFold('mvs-layers-fold');
+  const layersOpen = tab === 'Layers' || (tab === 'All' && layersUnfolded);
+  if (renaming !== null && !layersUnfolded) toggleLayers(true);
+  const collapse = pagesProps.onCollapse && <CollapseButton onCollapse={pagesProps.onCollapse} />;
+  const tabKey = (e: React.KeyboardEvent) => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const next = (TABS.indexOf(tab) + step + TABS.length) % TABS.length;
+    setTab(TABS[next]);
+    (e.currentTarget.children[next] as HTMLElement).focus();
+  };
   // The icon row clicked last: where a Shift-click run starts.
   const anchor = useRef<string | null>(null);
   const frameClick = (e: React.MouseEvent, id: string, plain: () => void) => {
@@ -628,14 +676,40 @@ function LayersPanelView({
   };
 
   return (
-    <aside className={`mvs-left${layersOpen ? '' : ' is-layers-folded'}`} aria-label="Layers">
-      {pages && pageId && <PagesPanel {...pagesProps} pages={pages} pageId={pageId} />}
+    <aside className={`mvs-left${tab === 'All' && layersOpen ? '' : ' is-layers-folded'}`} aria-label="Layers">
+      <div className="mvs-left-tabs" role="tablist" aria-label="Left panel" onKeyDown={tabKey}>
+        {TABS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="tab"
+            aria-selected={tab === t}
+            tabIndex={tab === t ? 0 : -1}
+            className={tab === t ? 'is-on' : ''}
+            // (The keyboard stays with the canvas.)
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setTab(t)}
+          >
+            {t}
+            {t === 'Assets' && assetsNew && <span className="mvs-left-new" role="img" aria-label="Library updates" />}
+          </button>
+        ))}
+      </div>
+      {tab === 'All' && pages && pageId && <PagesPanel {...pagesProps} pages={pages} pageId={pageId} />}
+      {tab === 'Assets' && <div className="mvs-left-assets">{assets?.(collapse)}</div>}
       {/* Layers: a section header like Pages, its search always under it; the tree scrolls by itself. */}
-      <div className="mvs-layers-top">
+      <div className="mvs-layers-top" hidden={!showsLayers}>
         <div className="mvs-section-head">
-          <SectionToggle open={layersOpen} onToggle={() => toggleLayers()} className="mvs-layers-toggle">
-            Layers
-          </SectionToggle>
+          {tab === 'Layers' ? (
+            <>
+              <span className="mvs-section-toggle">Layers</span>
+              {collapse}
+            </>
+          ) : (
+            <SectionToggle open={layersOpen} onToggle={() => toggleLayers()} className="mvs-layers-toggle">
+              Layers
+            </SectionToggle>
+          )}
         </div>
         <div className="mvs-layer-search" hidden={!layersOpen}>
           <label className="mvs-search">

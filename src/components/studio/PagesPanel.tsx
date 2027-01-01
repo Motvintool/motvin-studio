@@ -80,6 +80,16 @@ export function SectionToggle({ open, onToggle, className, children }: { open: b
   );
 }
 
+/** Folds both side panels away. */
+export const CollapseButton = ({ onCollapse }: { onCollapse: () => void }) => (
+  <button type="button" className="mvs-side-add" aria-label="Collapse panels" onClick={onCollapse}>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+      <path d="M9.5 5v14" />
+    </svg>
+  </button>
+);
+
 const SearchIcon = ({ size }: { size: number }) => (
   <svg
     width={size}
@@ -404,14 +414,7 @@ export function PagesPanel({
               <path d="M12 6v12M6 12h12" />
             </svg>
           </button>
-          {onCollapse && (
-            <button type="button" className="mvs-side-add" aria-label="Collapse panels" onClick={onCollapse}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
-                <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
-                <path d="M9.5 5v14" />
-              </svg>
-            </button>
-          )}
+          {onCollapse && <CollapseButton onCollapse={onCollapse} />}
         </div>
       </div>
       {open && finding && (

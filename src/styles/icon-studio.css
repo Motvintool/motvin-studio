@@ -2437,9 +2437,24 @@ button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
 .mvs-app .mvs-pages { border-bottom-color: var(--mvs-edge); }
 /* Left panel, like Figma's: Pages and Layers are matching sections. Each has a 12px medium title and its action at
    the right. Side padding like Framer's: the search box, the rows and the line between the sections all start and end
-   10px from the panel's edges, the titles 5px further in. */
-.mvs-app .mvs-left .mvs-section-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 7px 0 15px; }
+   10px from the panel's edges, the titles in line with the rows' names. */
+.mvs-app .mvs-left .mvs-section-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 7px 0 20px; }
 .mvs-app .mvs-left { display: flex; flex-direction: column; overflow: hidden; }
+/* All, Layers, Assets: across the top, like Framer's. */
+.mvs-app .mvs-left-tabs { flex: none; display: flex; gap: 0; margin: 0 10px; padding: 10px 0; border-bottom: 1px solid var(--mvs-edge); }
+.mvs-app .mvs-left-tabs button { flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: none; color: var(--mvs-muted); font: inherit; font-size: 12px; font-weight: 500; cursor: default; }
+.mvs-app .mvs-left-tabs button:hover { color: var(--mvs-ink); }
+.mvs-app .mvs-left-tabs button.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-app .mvs-left-tabs button:focus-visible { outline: 1.5px solid var(--mvs-accent); outline-offset: -1.5px; }
+.mvs-app .mvs-left-assets { flex: 1 1 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 0 10px 24px; scrollbar-width: thin; }
+.mvs-app .mvs-left-assets .mvs-side-section { padding: 2px 0 12px; }
+.mvs-app .mvs-left-assets .mvs-side-head { height: 36px; padding-left: 10px; margin-right: -3px; }
+.mvs-app .mvs-left-new { display: inline-block; width: 6px; height: 6px; margin-left: 4px; border-radius: 50%; background: var(--mvs-accent); vertical-align: 1px; }
+/* (A component's row is as wide as the search above it, its tile and words inside.) */
+.mvs-app .mvs-left-assets .mvs-style-list { margin: 4px 0 0; }
+.mvs-app .mvs-left-assets .mvs-comp-item { padding: 0 10px 0 6px; }
+.mvs-app .mvs-left-assets .mvs-side-btn + .mvs-side-btn { margin-top: 8px; }
+.mvs-app .mvs-left-none { margin: 0; padding: 0 10px 4px; font-size: 12px; line-height: 1.5; color: var(--mvs-muted); }
 .mvs-app .mvs-left .mvs-pages { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; padding: 2px 0 9px; border-bottom: 0; }
 .mvs-app .mvs-left .mvs-pages::after { content: ''; position: absolute; inset: auto 10px 0; height: 1px; background: var(--mvs-edge); }
 .mvs-app .mvs-left .mvs-side-add { border: 0; margin: 0 0 0 auto; }
@@ -2503,9 +2518,9 @@ button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
 .mvs-app .mvs-pages-drop { position: absolute; inset-inline: 0; z-index: 3; height: 2px; margin-top: -0.5px; background: var(--mvs-ink); pointer-events: none; }
 .mvs-app .mvs-pages-find { flex: none; padding: 2px 10px 8px; }
 .mvs-app .mvs-pages-none { margin: 0; padding: 7px 10px; font-size: 12px; color: var(--mvs-muted); }
-.mvs-app .mvs-left .mvs-section-head .mvs-side-add { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); }
-.mvs-app .mvs-left .mvs-section-head .mvs-side-add:hover,
-.mvs-app .mvs-left .mvs-section-head .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head) .mvs-side-add { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); }
+.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head) .mvs-side-add:hover,
+.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head) .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
 .mvs-app .mvs-left .mvs-layer--root { padding-left: 6px; }
 /* Collapsed panels, like Figma's (⇧⌘\): the side panels fold away, the canvas takes the whole window, and the top
    bar's two ends float over it as pills (menu and expand on the left; zoom, Share and Copy on the right). */
@@ -2993,8 +3008,41 @@ body .mvs-app .mvs-viewport .mvs-canvas .mvs-swap-dot { cursor: grab; }
 .mvs-match-mark { position: absolute; outline: 1.5px solid var(--mvs-accent, #6b5cff); outline-offset: 0; pointer-events: none; }
 
 /* Libraries (Figma's). */
-.mvs-app .mvs-lib-pop { position: static; width: min(460px, 92vw); padding: 14px; display: grid; gap: 10px; }
-.mvs-app .mvs-lib-list { display: grid; max-height: 46vh; overflow: auto; }
+.mvs-app .mvs-lib-pop { position: static; width: min(460px, 92vw); max-height: 86vh; padding: 14px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.mvs-app .mvs-lib-pop > * { flex: none; }
+.mvs-app .mvs-lib-pop > .mvs-lib-list { flex: 0 1 auto; min-height: 32px; overflow: hidden auto; scrollbar-width: thin; }
+.mvs-app .mvs-lib-pop > .mvs-lib-choose { flex: 0 1 auto; min-height: 30px; display: flex; flex-direction: column; gap: 8px; }
+.mvs-app .mvs-lib-choose > * { flex: none; }
+.mvs-app .mvs-lib-choose > .mvs-lib-things { flex: 0 1 auto; min-height: 90px; max-height: 40vh; overflow: hidden auto; }
+.mvs-app .mvs-lib-things { padding: 4px 10px; border-radius: 10px; background: var(--mvs-field); scrollbar-width: thin; }
+.mvs-app .mvs-lib-item .mvs-lib-things { margin-bottom: 8px; }
+.mvs-app .mvs-lib-open { display: inline-block; margin: 0 0 8px 10px; font-size: 12px; font-weight: 500; color: var(--mvs-muted); text-decoration: none; }
+.mvs-app .mvs-lib-open:hover { color: var(--mvs-ink); }
+.mvs-app .mvs-lib-things .mvs-field { width: 100%; margin: 4px 0; background: var(--st-surface); }
+.mvs-app .mvs-lib-more, .mvs-app .mvs-lib-peek { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--mvs-ink); font: inherit; font-size: 12px; font-weight: 500; text-align: left; }
+.mvs-app .mvs-lib-more { height: 30px; }
+.mvs-app .mvs-lib-peek { flex: 1; }
+.mvs-app .mvs-lib-peek > span { display: grid; gap: 2px; min-width: 0; }
+.mvs-app :is(.mvs-lib-more, .mvs-lib-peek) > svg { flex: none; color: var(--mvs-muted); }
+.mvs-app .mvs-lib-pop :is(.mvs-lib-more, .mvs-lib-kind, .mvs-lib-thing) em { flex: none; margin-left: auto; font-size: 11px; font-style: normal; font-weight: 400; color: var(--mvs-muted); }
+.mvs-app .mvs-lib-kind { display: flex; align-items: center; min-height: 32px; font-size: 12px; font-weight: 500; }
+.mvs-app .mvs-lib-choose .mvs-lib-thing { padding-left: 24px; }
+.mvs-app .mvs-lib-name small { margin-left: 8px; font-weight: 400; font-size: 11px; color: var(--mvs-muted); }
+.mvs-app .mvs-lib-dot { flex: none; width: 5px; height: 5px; margin: 0 1px 0 auto; border-radius: 50%; background: var(--tag); }
+.mvs-app .mvs-lib-pop .mvs-lib-more em { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 500; }
+.mvs-app .mvs-lib-sum { font-variant-numeric: tabular-nums; color: var(--tag); }
+:is(.mvs-lib-dot, .mvs-lib-sum).is-new { --tag: #3ecf8e; }
+:is(.mvs-lib-dot, .mvs-lib-sum).is-changed { --tag: #e0a526; }
+:is(.mvs-lib-dot, .mvs-lib-sum).is-removed { --tag: #e5484d; }
+.mvs-app .mvs-lib-kind b { font-weight: 500; }
+.mvs-app .mvs-lib-thing { display: flex; align-items: center; gap: 8px; height: 34px; margin: 0; font-size: 12px; }
+.mvs-app .mvs-lib-kind .mvs-check { margin: 0; font-size: 12px; }
+/* (Some of them ticked: a dash.) */
+.mvs-app .mvs-check input:indeterminate { background: var(--mvs-accent); box-shadow: none; }
+.mvs-app .mvs-check input:indeterminate::after { left: 4px; top: 7px; width: 8px; height: 0; border-width: 0 0 2px; transform: none; opacity: 1; }
+.mvs-app .mvs-lib-thing.is-off :is(.mvs-lib-name, .mvs-comp-tile, .mvs-lib-look) { opacity: 0.45; }
+.mvs-app .mvs-lib-name { flex: 1; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-lib-look { display: grid; flex: none; place-items: center; box-sizing: border-box; width: 24px; height: 24px; border: 1px solid var(--mvs-edge); border-radius: 6px; font-size: 10px; color: var(--mvs-muted); }
 .mvs-app .mvs-lib-row { display: flex; align-items: center; gap: 6px; padding: 7px 0; }
 .mvs-app .mvs-lib-row > span { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .mvs-app .mvs-lib-row b { overflow: hidden; font-size: 12px; font-weight: 500; color: var(--mvs-ink); text-overflow: ellipsis; white-space: nowrap; }
