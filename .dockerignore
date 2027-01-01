@@ -1,0 +1,20 @@
+# Built inside the image.
+node_modules
+dist
+engine/target
+
+# Settings come in as build arguments.
+.env
+.env.*
+
+# Not part of the app.
+.git
+.gitignore
+.claude
+bench
+docs
+*.log
+.DS_Store
+Dockerfile
+.dockerignore
+README.md
