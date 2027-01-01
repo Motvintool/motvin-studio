@@ -9235,7 +9235,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 <AppMenu
                   // -- small static logo
                   logo={<img src="/studio/ASSET/Icons/nav-icon-motvin-logo.svg" alt="" width={18} height={18} />}
-                  name="Vector Studio"
+                  name="Studio"
                   quick={quickItems}
                   menus={menus}
                 />
@@ -9268,6 +9268,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                           setLogoPop((p) => (p?.group === g.id ? null : { group: g.id, x: r.left, y: r.bottom + 8 }));
                         }}
                       >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d={g.icon} />
+                        </svg>
                         {g.label}
                       </button>
                     ))}
@@ -9479,9 +9482,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 collapseSignal={collapseSignal}
                 tabAsk={tabAsk}
                 assetsNew={freshLibs.length > 0}
-                assets={(collapse) => (
+                assets={
                   <>
-                    <Section title="Components" action={collapse}>
+                    <Section title="Components">
                       {componentRows.length > 0 ? (
                         <ComponentsList
                           list={componentRows}
@@ -9496,7 +9499,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                     </Section>
                     <LibrariesSection used={libs} fresh={freshLibs} onOpen={openLibs} onUpdate={updateLibraries} />
                   </>
-                )}
+                }
                 doc={doc}
                 name={name}
                 frames={emptyBoard ? [] : layerFrames}

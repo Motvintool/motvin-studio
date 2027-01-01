@@ -119,7 +119,6 @@ export function PagesPanel({
   pageId,
   onOpenPage,
   onAddPage,
-  onCollapse,
   onRenamePage,
   onPageMenu,
   pageMenuFor = null,
@@ -414,7 +413,6 @@ export function PagesPanel({
               <path d="M12 6v12M6 12h12" />
             </svg>
           </button>
-          {onCollapse && <CollapseButton onCollapse={onCollapse} />}
         </div>
       </div>
       {open && finding && (

@@ -47,7 +47,7 @@ function readTab(): LeftTab {
 
 type Props = Partial<PagesProps> & {
   /** What the Assets tab shows: the file's components and its libraries. */
-  assets?: (collapse: ReactNode) => ReactNode;
+  assets?: ReactNode;
   /** A library has an update: a dot on the Assets tab. */
   assetsNew?: boolean;
   /** A tab asked for from the keyboard (`n` goes up each time). */
@@ -207,7 +207,6 @@ function LayersPanelView({
   const [layersUnfolded, toggleLayers] = useFold('mvs-layers-fold');
   const layersOpen = tab === 'Layers' || (tab === 'All' && layersUnfolded);
   if (renaming !== null && !layersUnfolded) toggleLayers(true);
-  const collapse = pagesProps.onCollapse && <CollapseButton onCollapse={pagesProps.onCollapse} />;
   const tabKey = (e: React.KeyboardEvent) => {
     const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
     if (!step) return;
@@ -677,34 +676,34 @@ function LayersPanelView({
 
   return (
     <aside className={`mvs-left${tab === 'All' && layersOpen ? '' : ' is-layers-folded'}`} aria-label="Layers">
-      <div className="mvs-left-tabs" role="tablist" aria-label="Left panel" onKeyDown={tabKey}>
-        {TABS.map((t) => (
-          <button
-            key={t}
-            type="button"
-            role="tab"
-            aria-selected={tab === t}
-            tabIndex={tab === t ? 0 : -1}
-            className={tab === t ? 'is-on' : ''}
-            // (The keyboard stays with the canvas.)
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setTab(t)}
-          >
-            {t}
-            {t === 'Assets' && assetsNew && <span className="mvs-left-new" role="img" aria-label="Library updates" />}
-          </button>
-        ))}
+      <div className="mvs-left-top">
+        <div className="mvs-left-tabs" role="tablist" aria-label="Left panel" onKeyDown={tabKey}>
+          {TABS.map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              tabIndex={tab === t ? 0 : -1}
+              className={tab === t ? 'is-on' : ''}
+              // (The keyboard stays with the canvas.)
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setTab(t)}
+            >
+              {t}
+              {t === 'Assets' && assetsNew && <span className="mvs-left-new" role="img" aria-label="Library updates" />}
+            </button>
+          ))}
+        </div>
+        {pagesProps.onCollapse && <CollapseButton onCollapse={pagesProps.onCollapse} />}
       </div>
       {tab === 'All' && pages && pageId && <PagesPanel {...pagesProps} pages={pages} pageId={pageId} />}
-      {tab === 'Assets' && <div className="mvs-left-assets">{assets?.(collapse)}</div>}
+      {tab === 'Assets' && <div className="mvs-left-assets">{assets}</div>}
       {/* Layers: a section header like Pages, its search always under it; the tree scrolls by itself. */}
       <div className="mvs-layers-top" hidden={!showsLayers}>
         <div className="mvs-section-head">
           {tab === 'Layers' ? (
-            <>
-              <span className="mvs-section-toggle">Layers</span>
-              {collapse}
-            </>
+            <span className="mvs-section-toggle">Layers</span>
           ) : (
             <SectionToggle open={layersOpen} onToggle={() => toggleLayers()} className="mvs-layers-toggle">
               Layers

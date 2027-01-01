@@ -1703,7 +1703,10 @@ body .mvs-app .mvs-viewport .mvs-canvas .mvs-typing-hit { cursor: text; }
 /* Quick inserts in the top bar, beside the app menu (like Framer's). */
 /* Logo tools as text tabs, like Spline's (same look as the Edit / Assets tabs). */
 .mvs-app .mvs-top-tabs { display: flex; align-items: center; gap: 2px; margin: 0 8px 0 12px; padding-right: 8px; border-right: 1px solid var(--mvs-edge); }
-.mvs-app .mvs-top-tabs button { height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 12px; font-weight: 500; color: var(--mvs-muted); cursor: pointer; white-space: nowrap; }
+.mvs-app .mvs-top-tabs button { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 12px; font-weight: 500; color: var(--mvs-muted); cursor: pointer; white-space: nowrap; }
+.mvs-app .mvs-top-tabs svg { flex: none; width: 16px; height: 16px; stroke-width: 1.7; }
+/* (Narrower, the words stay and the icons go: both would push the file name away.) */
+@media (max-width: 1100px) { .mvs-app .mvs-top-tabs svg { display: none; } }
 .mvs-app .mvs-top-tabs button:hover { color: var(--mvs-ink); }
 .mvs-app .mvs-top-tabs button.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
 
@@ -2441,7 +2444,8 @@ button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
 .mvs-app .mvs-left .mvs-section-head { flex: none; display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 7px 0 20px; }
 .mvs-app .mvs-left { display: flex; flex-direction: column; overflow: hidden; }
 /* All, Layers, Assets: across the top, like Framer's. */
-.mvs-app .mvs-left-tabs { flex: none; display: flex; gap: 0; margin: 0 10px; padding: 10px 0; border-bottom: 1px solid var(--mvs-edge); }
+.mvs-app .mvs-left-top { flex: none; display: flex; align-items: center; margin: 0 10px; padding: 10px 0; border-bottom: 1px solid var(--mvs-edge); }
+.mvs-app .mvs-left-tabs { flex: 1; min-width: 0; display: flex; gap: 0; }
 .mvs-app .mvs-left-tabs button { flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: none; color: var(--mvs-muted); font: inherit; font-size: 12px; font-weight: 500; cursor: default; }
 .mvs-app .mvs-left-tabs button:hover { color: var(--mvs-ink); }
 .mvs-app .mvs-left-tabs button.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
@@ -2458,6 +2462,8 @@ button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
 .mvs-app .mvs-left .mvs-pages { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; padding: 2px 0 9px; border-bottom: 0; }
 .mvs-app .mvs-left .mvs-pages::after { content: ''; position: absolute; inset: auto 10px 0; height: 1px; background: var(--mvs-edge); }
 .mvs-app .mvs-left .mvs-side-add { border: 0; margin: 0 0 0 auto; }
+/* (In line with the Pages buttons under it.) */
+.mvs-app .mvs-left .mvs-left-top .mvs-side-add { margin-right: -3px; }
 .mvs-app .mvs-left .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
 /* Layers header and its search stay put while the tree scrolls. */
 .mvs-app .mvs-left .mvs-layers-top { flex: none; padding-top: 2px; }
@@ -2518,9 +2524,9 @@ button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
 .mvs-app .mvs-pages-drop { position: absolute; inset-inline: 0; z-index: 3; height: 2px; margin-top: -0.5px; background: var(--mvs-ink); pointer-events: none; }
 .mvs-app .mvs-pages-find { flex: none; padding: 2px 10px 8px; }
 .mvs-app .mvs-pages-none { margin: 0; padding: 7px 10px; font-size: 12px; color: var(--mvs-muted); }
-.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head) .mvs-side-add { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); }
-.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head) .mvs-side-add:hover,
-.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head) .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head, .mvs-left-top) .mvs-side-add { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); }
+.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head, .mvs-left-top) .mvs-side-add:hover,
+.mvs-app .mvs-left :is(.mvs-section-head, .mvs-side-head, .mvs-left-top) .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
 .mvs-app .mvs-left .mvs-layer--root { padding-left: 6px; }
 /* Collapsed panels, like Figma's (⇧⌘\): the side panels fold away, the canvas takes the whole window, and the top
    bar's two ends float over it as pills (menu and expand on the left; zoom, Share and Copy on the right). */

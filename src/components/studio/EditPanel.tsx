@@ -4687,10 +4687,11 @@ function ChecksSection({ source }: { source: string }) {
 
 /** The logo tools that live in the top bar (like Spline's), each opening its own panel instead of filling the side. */
 export const LOGO_GROUPS = [
-  { id: 'looks', label: 'Looks' },
-  { id: 'effects', label: 'Effects' },
-  { id: 'shape', label: 'Shape' },
-  { id: 'colour', label: 'Colour' },
+  // (Each icon: 24 × 24, drawn with a line: a wand, sparkles, a box with handles, a palette.)
+  { id: 'looks', label: 'Looks', icon: 'M4 17.5 14.5 7l2.5 2.5L6.5 20zM12 9.5l2.5 2.5M8 3.5v4M6 5.5h4M19.5 13.5v4M17.5 15.5h4M19 3.5v3M17.5 5h3' },
+  { id: 'effects', label: 'Effects', icon: 'M10 5.5c.7 4 2.5 5.8 6.5 6.5-4 .7-5.8 2.5-6.5 6.5-.7-4-2.5-5.8-6.5-6.5 4-.7 5.8-2.5 6.5-6.5zM18.5 3.5v4M16.5 5.5h4M18.5 16.5v4M16.5 18.5h4' },
+  { id: 'shape', label: 'Shape', icon: 'M4 4h3.5v3.5H4zM16.5 4H20v3.5h-3.5zM4 16.5h3.5V20H4zM16.5 16.5H20V20h-3.5zM7.5 5.75h9M7.5 18.25h9M5.75 7.5v9M18.25 7.5v9' },
+  { id: 'colour', label: 'Colour', icon: 'M12 3.5a8.5 8.5 0 0 0 0 17c1.3 0 1.9-.9 1.9-1.8 0-1.3-1-1.5-1-2.6 0-.9.7-1.6 1.7-1.6h2.1a3.8 3.8 0 0 0 3.8-3.8c0-4-3.8-7.2-8.5-7.2zM7.8 12.2h.01M9.6 8.2h.01M14.2 7.7h.01' },
 ] as const;
 /** The tabs, plus Checks (opened from the View menu). */
 export type LogoGroup = (typeof LOGO_GROUPS)[number]['id'] | 'checks';
