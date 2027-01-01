@@ -1,0 +1,14 @@
+[package]
+name = "motvin_cut"
+version = "0.1.0"
+edition = "2021"
+description = "Studio's cutting engine: fills and strokes as triangles, compiled to WebAssembly (see ../src/lib/studio/gl/fast.ts)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

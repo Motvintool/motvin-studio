@@ -1,0 +1,19 @@
+/* The site's UI font (motvin-web/src/app/layout.tsx loads it with next/font; its global.css applies it everywhere). */
+@font-face {
+  font-family: 'Manrope';
+  src: url('/studio/fonts/ui/manrope-latin.woff2') format('woff2');
+  font-weight: 400 700;
+  font-display: swap;
+}
+:root {
+  --font-manrope: 'Manrope';
+}
+html,
+body,
+button,
+input,
+select,
+textarea,
+body * {
+  font-family: var(--font-manrope), sans-serif !important;
+}
