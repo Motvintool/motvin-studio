@@ -26,8 +26,7 @@ The bench signs in as a pretend user and stands in for Motvin's server (Drive no
 
 ## Deploy (Dokploy)
 
-Not live yet: motvin.com/studio is still served by `motvin-web`. When it goes live, a third service beside Backend and
-Frontend:
+Live at motvin.com/studio since 1 January 2027, as a third service beside Backend and Frontend. Pushing `master` deploys it:
 
 - Source: this repository, branch `master`, build type Dockerfile.
 - Build-time Arguments: the `NEXT_PUBLIC_FIREBASE_*` values `motvin-web` has (`NEXT_PUBLIC_API_BASE_URL` defaults to
@@ -35,7 +34,10 @@ Frontend:
 - Domain: `motvin.com`, path `/studio`, container port `3002`, **Strip Path off**.
 
 Files saved here are `.mot` version 5, which the Studio in `motvin-web` can't open, so going back after that loses
-access to newly saved files. The site's `/icons/studio` link should redirect to `/studio/open?…` once this app is live.
+access to newly saved files. The live site redirects its `/icons/studio` links to `/studio/open?…` here (motvin-web's
+`next.config.ts`).
+
+The backend needs `STUDIO_DRIVE_WEB_ORIGINS=https://motvin.com` beside its Google keys, or connecting Drive is refused.
 
 ## Layout
 
