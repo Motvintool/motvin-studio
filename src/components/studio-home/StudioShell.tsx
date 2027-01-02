@@ -7,13 +7,13 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/shared/AuthProvider';
-import { countFiles, createProject, deleteProject, listProjects, onFilesChange, renameProject, type StudioProject, type StudioTool } from '@/lib/studio/files';
+import { createProject, deleteProject, listProjects, onFilesChange, renameProject, type StudioProject } from '@/lib/studio/files';
 import { backupNote } from '@/lib/studio/backupNote';
 import { ConfirmDialog, I, Popover, useDriveState, useNow, useSignOut, type ConfirmRequest } from './common';
 
 /**
  * The Studio's frame: the left sidebar (account, places, projects, storage)
- * around a page. `active` marks the current place: 'files', 'templates',
+ * around a page. `active` marks the current place: 'files', 'drafts', 'templates',
  * 'trash', 'settings' or a project id.
  */
 
@@ -22,25 +22,17 @@ type Props = {
   active: string;
   /** The files search, shown under the account between two lines (like Framer). */
   search?: ReactNode;
-  /** The home page's Icon / Logo tab: My files and project counts follow it. */
-  tool?: StudioTool;
   children: ReactNode;
 };
 
 /** Ask the sidebar to open its New project box (the empty page's quick-start list sends it). */
 export const NEW_PROJECT_EVENT = 'motvin-studio:new-project';
 
-export function StudioShell({ owner, active, search, tool, children }: Props) {
+export function StudioShell({ owner, active, search, children }: Props) {
   const { theme, setTheme } = useStudioTheme();
   const { user } = useAuth();
   const router = useRouter();
   const [projects, setProjects] = useState<StudioProject[]>([]);
-  const [counts, setCounts] = useState<{ all: number; trash: number; favourites: number; byProject: Record<string, number> }>({
-    all: 0,
-    trash: 0,
-    favourites: 0,
-    byProject: {},
-  });
   const [accountOpen, setAccountOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -65,10 +57,8 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
   const backup = backupNote(online, drive, now);
 
   const load = useCallback(async () => {
-    const [p, c] = await Promise.all([listProjects(owner), countFiles(owner, tool)]);
-    setProjects(p);
-    setCounts(c);
-  }, [owner, tool]);
+    setProjects(await listProjects(owner));
+  }, [owner]);
 
   useEffect(() => {
     let live = true;
@@ -94,10 +84,12 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
   const initial = name.charAt(0).toUpperCase();
 
   const nav = [
-    { id: 'files', label: 'My files', href: '/studio', icon: I.files, count: counts.all || undefined },
-    { id: 'favourites', label: 'Favourites', href: '/studio?view=favourites', icon: I.star, count: counts.favourites || undefined },
+    // (Every file, the newest first.)
+    { id: 'files', label: 'Recents', href: '/studio', icon: I.recents },
+    { id: 'drafts', label: 'Drafts', href: '/studio?view=drafts', icon: I.draft },
+    { id: 'favourites', label: 'Favourites', href: '/studio?view=favourites', icon: I.star },
     { id: 'templates', label: 'Templates', href: '/studio?view=templates', icon: I.template },
-    { id: 'trash', label: 'Trash', href: '/studio?view=trash', icon: I.trash, count: counts.trash || undefined },
+    { id: 'trash', label: 'Trash', href: '/studio?view=trash', icon: I.trash },
   ];
 
   return (
@@ -149,7 +141,6 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
             <Link key={n.id} href={n.href} className={`sth-nav-item${active === n.id ? ' is-on' : ''}`} aria-current={active === n.id ? 'page' : undefined}>
               <n.icon />
               <span>{n.label}</span>
-              {n.count !== undefined && <span className="sth-count">{n.count}</span>}
             </Link>
           ))}
         </nav>
@@ -163,24 +154,26 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
         <div className="sth-projects">
           {projects.map((p) =>
             renaming === p.id ? (
-              <NameInput
-                key={p.id}
-                initial={p.name}
-                onDone={async (value) => {
-                  setRenaming(null);
-                  if (value !== null) await renameProject(owner, p.id, value);
-                }}
-              />
+              <div key={p.id} className="sth-nav-item sth-project-name">
+                <I.folder />
+                <NameInput
+                  initial={p.name}
+                  onDone={async (value) => {
+                    setRenaming(null);
+                    if (value !== null) await renameProject(owner, p.id, value);
+                  }}
+                />
+              </div>
             ) : (
               <div key={p.id} className={`sth-nav-item sth-project${active === p.id ? ' is-on' : ''}`}>
                 <Link href={`/studio?project=${p.id}`} className="sth-project-link" aria-current={active === p.id ? 'page' : undefined}>
                   <I.folder />
                   <span>{p.name}</span>
                 </Link>
-                <span className="sth-count">{counts.byProject[p.id] ?? 0}</span>
                 <button
                   type="button"
                   className="sth-icon-btn sth-project-more"
+                  aria-expanded={menuFor === p.id}
                   aria-label={`${p.name} options`}
                   onClick={() => setMenuFor(menuFor === p.id ? null : p.id)}
                 >
@@ -197,7 +190,8 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
                       onSelect: () =>
                         setConfirm({
                           title: `Delete “${p.name}”?`,
-                          body: 'The project goes away. Its files stay, back in My files.',
+                          body: 'Its files are kept: they move to Drafts.',
+                          typed: p.name,
                           action: 'Delete project',
                           danger: true,
                           onConfirm: async () => {
@@ -212,17 +206,20 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
             ),
           )}
           {adding && (
-            <NameInput
-              initial=""
-              placeholder="Project name"
-              onDone={async (value) => {
-                setAdding(false);
-                if (value) {
-                  const p = await createProject(owner, value);
-                  router.push(`/studio?project=${p.id}`);
-                }
-              }}
-            />
+            <div className="sth-nav-item sth-project-name">
+              <I.folder />
+              <NameInput
+                initial=""
+                placeholder="Project name"
+                onDone={async (value) => {
+                  setAdding(false);
+                  if (value) {
+                    const p = await createProject(owner, value);
+                    router.push(`/studio?project=${p.id}`);
+                  }
+                }}
+              />
+            </div>
           )}
           {!projects.length && !adding && (
             <button type="button" className="sth-nav-item sth-nav-ghost" onClick={() => setAdding(true)}>

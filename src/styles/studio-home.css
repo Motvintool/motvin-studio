@@ -208,15 +208,14 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
   font-weight: 400;
   text-decoration: none;
   text-align: left;
-  transition: background var(--sth-ease), color var(--sth-ease);
 }
 .sth-nav-item svg { flex: none; color: var(--sth-muted); }
 .sth-nav-item:hover { background: var(--sth-soft); color: var(--sth-ink); }
-.sth-nav-item.is-on { background: var(--st-tint); color: var(--sth-ink); font-weight: 500; }
+/* (At once, in the same weight: a name that thickens or fades in looks like the list jumps.) */
+.sth-nav-item.is-on { background: var(--st-tint); color: var(--sth-ink); }
 .sth-nav-item.is-on svg { color: var(--sth-ink); }
-.sth-nav-item > span:not(.sth-count) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sth-nav-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sth-nav-ghost { color: var(--sth-muted); }
-.sth-count { font-size: 12px; font-weight: 400; color: var(--sth-muted); font-variant-numeric: tabular-nums; }
 .sth-side-head {
   display: flex;
   align-items: center;
@@ -234,7 +233,6 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-project-more { position: absolute; top: 3px; right: 4px; opacity: 0; }
 .sth-project .sth-pop { top: calc(100% + 2px); }
 .sth-project:hover .sth-project-more, .sth-project-more[aria-expanded='true'] { opacity: 1; }
-.sth-project:hover .sth-count { display: none; }
 .sth-name-input {
   width: 100%;
   height: 32px;
@@ -265,7 +263,7 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-storage small { display: block; margin-top: 2px; font-size: 13px; color: var(--st-text-2); line-height: 1.4; }
 
 /* -------------------------------------------------------------------- main */
-.sth-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; background: var(--st-surface); }
+.sth-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; background: var(--st-surface); }
 .sth-head {
   position: sticky;
   top: 0;
@@ -415,35 +413,24 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-empty-art svg { width: 28px; height: 28px; }
 .sth-empty-actions { display: flex; gap: 8px; margin-top: 20px; }
 
-.sth-section-title { margin: 8px 0 14px; font-size: 14px; font-weight: 600; }
-.sth-section-title:not(:first-child) { margin-top: 36px; }
-.sth-grid--templates { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 16px; }
-.sth-template {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 0 0 4px;
-  border: 0;
-  background: transparent;
-  text-align: left;
-}
-.sth-template-art {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  aspect-ratio: 16 / 11;
-  margin-bottom: 8px;
-  border-radius: 12px;
-  background: var(--st-tint);
-  color: var(--sth-accent);
-  transition: box-shadow var(--sth-ease);
-}
-.sth-template-art svg { width: 32px; height: 32px; }
-.sth-template:hover .sth-template-art { box-shadow: inset 0 0 0 2px var(--sth-accent); }
-.sth-template-frame { display: block; background: var(--st-surface); box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.08); background-image: linear-gradient(var(--st-field-hover) 1px, transparent 1px), linear-gradient(90deg, var(--st-field-hover) 1px, transparent 1px); background-size: 8px 8px; }
-.sth-template strong { font-size: 14px; font-weight: 600; }
-.sth-template small { font-size: 12px; color: var(--sth-muted); }
+/* Templates: what you make, as quiet buttons over the sizes. */
+.sth-kinds { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 24px; }
+.sth-kinds button { height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--sth-muted); font-size: 13px; font-weight: 500; }
+.sth-kinds button:hover { color: var(--sth-ink); }
+.sth-kinds button[aria-pressed='true'] { background: var(--st-tint); color: var(--sth-ink); }
+/* Cards like the files', with the artboard's outline and a sketch of what goes on it. */
+.sth-grid--templates { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px 24px; }
+@media (max-width: 1100px) { .sth-grid--templates { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 16px; } }
+.sth-template { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; padding: 0; border: 0; background: transparent; text-align: left; }
+.sth-template-art { display: grid; place-items: center; width: 100%; aspect-ratio: 14 / 9; margin-bottom: 11px; border-radius: 12px; background: var(--st-stage); box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.08); color: var(--sth-muted); transition: box-shadow var(--sth-ease), color var(--sth-ease); }
+.sth-template:hover .sth-template-art { box-shadow: inset 0 0 0 2px var(--sth-accent); color: var(--sth-ink); }
+.sth-template-frame { display: grid; place-items: center; overflow: hidden; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.22); }
+.sth-template-frame.is-grid { background-image: linear-gradient(rgba(var(--st-ink-rgb), 0.07) 1px, transparent 1px), linear-gradient(90deg, rgba(var(--st-ink-rgb), 0.07) 1px, transparent 1px); }
+.sth-template-frame svg { width: 56%; max-height: 90%; }
+.sth-template-frame svg * { stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.sth-template-frame svg .is-name { stroke-width: 3px; }
+.sth-template strong { font-size: 13px; font-weight: 500; line-height: 18px; }
+.sth-template small { margin-top: 1px; font-size: 12px; line-height: 16px; color: var(--sth-muted); }
 
 /* --------------------------------------------------------------- settings */
 .sth-settings { display: grid; grid-template-columns: 180px minmax(0, 720px); gap: 40px; padding: 8px 32px 80px; }
@@ -504,6 +491,11 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-dialog p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--st-text-2); }
 .sth-dialog-option { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; cursor: pointer; }
 .sth-dialog-option input { width: 15px; height: 15px; margin: 0; accent-color: var(--st-accent, #6b5ce7); }
+.sth-dialog-typed { display: block; margin-top: 16px; font-size: 13px; color: var(--st-text-2); }
+.sth-dialog-typed b { font-weight: 500; color: var(--sth-ink); overflow-wrap: anywhere; user-select: text; }
+.sth-app .sth-dialog-typed .sth-input { display: block; width: 100%; height: 36px; margin-top: 8px; box-sizing: border-box; color: var(--sth-ink); }
+.sth-app .sth-dialog-typed .sth-input:focus { outline: 0; box-shadow: inset 0 0 0 1px var(--sth-accent); }
+.sth-dialog .sth-btn:disabled { opacity: 0.4; cursor: default; }
 .sth-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .sth-old { --sth-ease: 160ms ease; position: fixed; left: 50%; top: 64px; z-index: 1000; display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 32px); padding: 8px 8px 8px 16px; border-radius: 14px; background: var(--st-raised); color: var(--st-text); box-shadow: 0 12px 40px rgba(var(--st-shadow-rgb), calc(0.24 * var(--st-shadow-k))); font-size: 13px; transform: translateX(-50%); }
 .sth-old--note { padding: 12px 16px; }
@@ -659,6 +651,8 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-create-text small { font-size: 12px; color: var(--sth-muted); }
 .sth-tool-tile { display: inline-grid; place-items: center; flex: none; border-radius: 9px; color: #fff; }
 .sth-tool-tile--icon, .sth-tool-tile--logo { background: linear-gradient(180deg, var(--st-btn-top) 0%, var(--st-btn) 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2); }
+/* (The arrow in the same line as its frame; solid only in the editor's toolbar.) */
+.sth-tool-tile .mvs-mode-tool { fill: none; stroke-width: inherit; }
 .sth-tool-tile--import { background: linear-gradient(180deg, #4a4c55 0%, #35373e 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
 .sth-tool-cards { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 28px; }
 .sth-app .sth-tool-card {
@@ -729,14 +723,11 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
   .sth-row > :nth-child(3) { white-space: nowrap; }
 }
 
-/* Empty My files: a quiet quick-start list, like Linear: a title, make rows, go-to rows, key caps; fades in. */
+/* No files yet: a quiet quick-start list, like Linear: a title, make rows, go-to rows, key caps. */
 .sth-start {
   display: flex; flex-direction: column; justify-content: center;
   width: 100%; max-width: 500px; min-height: calc(100dvh - 140px); margin: 0 auto; padding: 0 16px 64px; box-sizing: border-box;
-  animation: sth-start-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
-@keyframes sth-start-in { from { opacity: 0; transform: translateY(6px); } }
-@media (prefers-reduced-motion: reduce) { .sth-start { animation: none; } }
 .sth-start h2 { margin: 0 0 14px 10px; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; color: var(--sth-ink); }
 .sth-start-list { display: flex; flex-direction: column; gap: 2px; }
 .sth-start-sep { height: 1px; margin: 6px 10px; background: var(--sth-edge); }
@@ -774,8 +765,11 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 
 /* File cards: the original preview card, with the file's icon beside its name and edit time (like Figma's). */
 .sth-card-meta { display: flex; align-items: center; gap: 10px; }
-.sth-card-meta .sth-tool-tile { border-radius: 7px; }
-.sth-card-meta .sth-tool-tile svg { width: 16px; height: 16px; }
+/* What kind of file it is, in the picture's corner under the pointer; clicks go through to the picture. */
+.sth-card-kind { position: absolute; top: 10px; left: 10px; z-index: 1; display: flex; opacity: 0; pointer-events: none; transition: opacity var(--sth-ease); }
+.sth-card:hover .sth-card-kind, .sth-card:focus-visible .sth-card-kind, .sth-card.is-menu .sth-card-kind { opacity: 1; }
+.sth-card-kind .sth-tool-tile { border-radius: 8px; }
+.sth-card-kind .sth-tool-tile svg { width: 16px; height: 16px; }
 .sth-card-text { flex: 1; min-width: 0; }
 .sth-row-name .sth-tool-tile { border-radius: 5px; }
 .sth-row-name .sth-tool-tile svg { width: 12px; height: 12px; }
@@ -841,6 +835,9 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 /* One visible focus ring everywhere, in the accent, instead of the browser's. */
 .sth-app :focus-visible { outline: 2px solid var(--sth-accent); outline-offset: 2px; }
 /* A rename sits where the name was: same type, no jump. */
+/* A project being named is a row like the others, its name typed where it will stand; the ring is inside, as the list cuts off what's around it. */
+.sth-nav-item.sth-project-name { flex: none; background: var(--st-tint); box-shadow: inset 0 0 0 1px var(--sth-accent); cursor: text; }
+.sth-app .sth-project-name .sth-name-input { flex: 1; min-width: 0; height: 100%; padding: 0; border-radius: 0; background: none; color: var(--sth-ink); font-weight: 400; outline: 0; }
 .sth-card-meta .sth-name-input { height: 20px; margin: -1px -7px; font-size: 13px; font-weight: 500; }
 .sth-card-meta h3:hover { cursor: text; }
 @media (max-width: 640px) {

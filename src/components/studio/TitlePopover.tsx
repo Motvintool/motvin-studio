@@ -26,7 +26,7 @@ export function TitlePopover({
   onFolder?: (id: string | null) => void;
   /** Makes a folder with this name and moves the file into it. */
   onCreateFolder?: (name: string) => Promise<void>;
-  /** Goes to the files of the folder the file is in (null: all files). */
+  /** Goes to the files of the folder the file is in (null: Drafts). */
   onOpenFolder?: (id: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -67,15 +67,15 @@ export function TitlePopover({
     else setDraft(title);
   };
   const folder = folders?.find((f) => f.id === folderId);
-  const folderName = folder?.name ?? 'No folder';
+  const folderName = folder?.name ?? 'Drafts';
 
   return (
     <div className="mvs-title-wrap" ref={boxRef}>
-      {/* (Nothing until the folders are read, so a filed file never says "My files" for a moment.) */}
+      {/* (Nothing until the folders are read, so a filed file never says "Drafts" for a moment.) */}
       {folders && onOpenFolder && (
         <>
-          <button type="button" className="mvs-title-crumb" title={`Go to ${folder?.name ?? 'My files'}`} onClick={() => onOpenFolder(folder?.id ?? null)}>
-            {folder?.name ?? 'My files'}
+          <button type="button" className="mvs-title-crumb" title={`Go to ${folder?.name ?? 'Drafts'}`} onClick={() => onOpenFolder(folder?.id ?? null)}>
+            {folder?.name ?? 'Drafts'}
           </button>
           <span className="mvs-title-slash" aria-hidden="true">
             /
@@ -156,7 +156,7 @@ export function TitlePopover({
                     <MenuList
                       onDone={() => setFolderOpen(false)}
                       items={[
-                        { label: 'No folder', checked: !folderId, onSelect: () => onFolder(null) },
+                        { label: 'Drafts', checked: !folderId, onSelect: () => onFolder(null) },
                         ...(folders.length ? [{ kind: 'separator' as const }] : []),
                         ...folders.map((f) => ({ label: f.name, checked: f.id === folderId, onSelect: () => onFolder(f.id) })),
                         ...(onCreateFolder

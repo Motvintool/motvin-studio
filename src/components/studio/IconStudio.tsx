@@ -13,7 +13,6 @@ import {
   getFile,
   onFilesChange,
   onFilesSynced,
-  blankIcon,
   addFromMot,
   createFile,
   createProject,
@@ -364,6 +363,7 @@ import {
 import type { QuickTools } from './QuickActions';
 import { AppMenu, ContextMenu, ToolIcon, type Menu, type MenuItem } from './MenuBar';
 import { ArtboardPresets } from './ArtboardPresets';
+import { blankBoard, newBlank } from '@/lib/studio/artboardSizes';
 import { CopyButton } from './CopyButton';
 import { LayersPanel, layerNames, type LeftTab } from './LayersPanel';
 import { BatchRename } from './BatchRename';
@@ -507,22 +507,10 @@ const clock = () => Date.now();
 const canvasShapeAt = (x: number, y: number): number | null =>
   (document.querySelector('svg.mvs-canvas') as (SVGSVGElement & { mvsShapeAt?: (x: number, y: number) => number | null }) | null)?.mvsShapeAt?.(x, y) ?? null;
 
-const newBlank = () => {
-  const { defaultSize, defaultStroke } = readSettings();
-  return blankIcon(defaultSize, defaultStroke);
-};
-
-/** A blank artboard of any size (the Artboard tool and its presets). */
 /** A variant's set name: "Arrow / 24" → "Arrow". */
 function variantBase(name: string): string {
   return name.split(' / ')[0].trim() || name;
 }
-
-const blankBoard = (w: number, h: number) =>
-  newBlank()
-    .replace(/\bwidth="[^"]*"/, `width="${w}"`)
-    .replace(/\bheight="[^"]*"/, `height="${h}"`)
-    .replace(/viewBox="[^"]*"/, `viewBox="0 0 ${w} ${h}"`);
 
 /** The layer effects that, asked for the whole artboard, go on one group of everything (see `run`). */
 const WHOLE_FX = new Set(['live-soft', 'live-inner', 'live-blur', 'live-backdrop', 'live-glass', 'live-glow', 'live-grain', 'live-texture']);
@@ -8105,7 +8093,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   };
   const quickItems: MenuItem[] = [
     {
-      label: 'Go to My files',
+      label: 'Back to files',
       icon: <MenuGlyph d="M3.5 7.5a2 2 0 012-2h3.6c.5 0 1 .2 1.4.6l1.4 1.4h6.6a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2z" />,
       onSelect: () => fadeTo(() => router.push('/studio')),
     },
@@ -9216,7 +9204,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                     Download SVG
                   </button>
                   <button type="button" className="mvs-phone-btn is-ghost" onClick={() => fadeTo(() => router.push('/studio'))}>
-                    Go to My files
+                    Back to files
                   </button>
                 </div>
               </div>
@@ -9294,7 +9282,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                   folderId={projectId}
                   onFolder={moveToFolder}
                   onCreateFolder={newFolder}
-                  onOpenFolder={(id) => fadeTo(() => router.push(id ? `/studio?project=${encodeURIComponent(id)}` : '/studio'))}
+                  onOpenFolder={(id) => fadeTo(() => router.push(id ? `/studio?project=${encodeURIComponent(id)}` : '/studio?view=drafts'))}
                 />
                 <SaveMark owner={file.owner} state={saveState} problem={full} onOpen={() => fadeTo(() => router.push('/studio/settings#storage'))} />
               </div>

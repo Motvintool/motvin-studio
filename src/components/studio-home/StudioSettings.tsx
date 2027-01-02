@@ -266,6 +266,7 @@ export function StudioSettings({ owner }: { owner: string }) {
                       ? 'Your files in Google Drive stay, and come back here at the next sync. Disconnect Google Drive first to keep them off this browser.'
                       : `${counts.all + counts.trash} file${counts.all + counts.trash === 1 ? '' : 's'} and your projects are removed for good. Download a backup first if you might want them.`,
                     action: 'Delete everything',
+                    typed: 'delete all',
                     danger: true,
                     onConfirm: () =>
                       void run('delete', async () => {

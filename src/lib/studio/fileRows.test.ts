@@ -58,6 +58,16 @@ const make = async (t: Awaited<ReturnType<typeof tab>>, n: number) => {
   return all;
 };
 
+it('Drafts are the live files in no project', async () => {
+  const t = await tab();
+  const files = await make(t, 4);
+  await t.updateFile('me', files[1].id, { projectId: 'p1' });
+  await t.trashFile('me', files[2].id);
+  expect(await t.names('drafts')).toEqual(['File 000', 'File 003']);
+  expect(await t.names('p1')).toEqual(['File 001']);
+  expect(await t.countFiles('me')).toMatchObject({ all: 3, byProject: { p1: 1 } });
+});
+
 it('lists, counts and changes files without reading the others', async () => {
   const t = await tab();
   const files = await make(t, 60);

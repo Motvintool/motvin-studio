@@ -114,8 +114,8 @@ export type FileSort = 'updated' | 'created' | 'name';
 
 export type FileQuery = {
   owner: string;
-  /** 'all' = every live file; 'favourites' = starred live files; a project id = that project; 'trash' = trashed files. */
-  scope: 'all' | 'favourites' | 'trash' | string;
+  /** 'all' = every live file; 'drafts' = live files in no project; 'favourites' = starred live files; a project id = that project; 'trash' = trashed files. */
+  scope: 'all' | 'drafts' | 'favourites' | 'trash' | string;
   /** Only files made with this tool; 'all' (default) = every tool. */
   tool?: StudioTool | 'all';
   search?: string;
@@ -285,6 +285,8 @@ export async function listFiles(query: FileQuery): Promise<FilePage> {
     if (scope === 'trash' ? f.trashedAt === null : f.trashedAt !== null) return false;
     if (scope === 'favourites') {
       if (!f.favourite) return false;
+    } else if (scope === 'drafts') {
+      if (f.projectId) return false;
     } else if (scope !== 'all' && scope !== 'trash' && f.projectId !== scope) return false;
     if (tool !== 'all' && f.tool !== tool) return false;
     return !needle || f.name.toLowerCase().includes(needle);
@@ -617,7 +619,7 @@ export async function renameProject(owner: string, id: string, name: string): Pr
   changed();
 }
 
-/** Deletes the project; its files stay, back in My files. */
+/** Deletes the project; its files stay, back in Drafts. */
 export async function deleteProject(owner: string, id: string): Promise<void> {
   const project = (await done((await store(PROJECTS)).get(id))) as StudioProject | undefined;
   if (!project || project.owner !== owner) return;

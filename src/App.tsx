@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { AuthModalProvider } from '@/components/shared/AuthModal';
 import { AuthProvider } from '@/components/shared/AuthProvider';
 import { StudioLogin } from '@/components/studio-home/common';
@@ -21,6 +21,8 @@ export function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/icon/:id" element={<File />} />
           <Route path="/open" element={<Open />} />
+          {/* (/studio/studio: where a wrong link once led.) */}
+          <Route path="/studio" element={<ToHome />} />
           <Route path="*" element={<Home />} />
         </Routes>
       </AuthModalProvider>
@@ -42,9 +44,13 @@ function Home() {
   const view = params.get('view');
   return (
     <Titled>
-      <StudioHomeRoute view={view === 'trash' || view === 'templates' || view === 'favourites' ? view : 'files'} projectId={params.get('project')} />
+      <StudioHomeRoute view={view === 'trash' || view === 'templates' || view === 'favourites' || view === 'drafts' ? view : 'files'} projectId={params.get('project')} />
     </Titled>
   );
+}
+
+function ToHome() {
+  return <Navigate to={{ pathname: '/', search: useLocation().search }} replace />;
 }
 
 function Login() {

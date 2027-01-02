@@ -160,7 +160,7 @@ export function StudioSkeleton() {
         <div className="sth-side-search">
           <i className="sth-bone sth-bone--box" style={{ height: 32 }} />
         </div>
-        <div className="sth-nav">{[56, 72, 68, 40].map(row)}</div>
+        <div className="sth-nav">{[56, 44, 72, 68, 40].map(row)}</div>
         <div className="sth-side-head">
           <i className="sth-bone" style={{ width: 52 }} />
         </div>
@@ -215,7 +215,6 @@ export function SkeletonFiles() {
               <span className="sth-thumb-wait" />
             </div>
             <div className="sth-card-meta">
-              <i className="sth-bone" style={{ width: 28, height: 28, borderRadius: 7 }} />
               <div className="sth-card-text">
                 <i className="sth-bone" style={{ width: '55%' }} />
                 <i className="sth-bone" style={{ width: '40%', height: 8, marginTop: 9 }} />
@@ -797,6 +796,8 @@ export type ConfirmRequest = {
   danger?: boolean;
   /** A box to tick along with it. */
   option?: string;
+  /** What has to be typed before the action can be pressed: the name of what goes. */
+  typed?: string;
   /** Nothing to press: something is being done. */
   wait?: boolean;
   onConfirm: (ticked: boolean) => void;
@@ -807,16 +808,21 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
   const optionRef = useRef<HTMLInputElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const typedRef = useRef<HTMLInputElement | null>(null);
+  // (Kept with its request: the next one starts empty.)
+  const [typed, setTyped] = useState<{ for: ConfirmRequest | null; text: string }>({ for: null, text: '' });
+  const text = typed.for === request ? typed.text : '';
+  const ready = !request?.typed || text.trim() === request.typed.trim();
   useEffect(() => {
     if (!request) return;
-    // A destructive dialog starts on Cancel, so Enter can't delete by habit; focus goes back where it was after.
+    // A destructive dialog starts on Cancel (or the name to type), so Enter can't delete by habit; focus goes back where it was after.
     const before = document.activeElement as HTMLElement | null;
-    (request.danger ? cancelRef : actionRef).current?.focus();
+    (request.typed ? typedRef : request.danger ? cancelRef : actionRef).current?.focus();
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !request.wait) return onClose();
       if (e.key !== 'Tab' || !boxRef.current) return;
       // Tab stays inside the dialog.
-      const items = [...boxRef.current.querySelectorAll<HTMLElement>('button, input, [tabindex]:not([tabindex="-1"])')].filter(
+      const items = [...boxRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex]:not([tabindex="-1"])')].filter(
         (el) => !el.hidden && el.offsetParent !== null,
       );
       if (!items.length) return;
@@ -832,6 +838,12 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
     };
   }, [request, onClose]);
   if (!request) return null;
+  const act = () => {
+    if (!ready) return;
+    const ticked = Boolean(optionRef.current?.checked);
+    onClose();
+    request.onConfirm(ticked);
+  };
   return (
     <div className="sth-scrim" onPointerDown={request.wait ? undefined : onClose}>
       <div
@@ -850,6 +862,23 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
             {request.option}
           </label>
         )}
+        {request.typed && (
+          <label className="sth-dialog-typed">
+            <span>
+              Type <b>{request.typed}</b> to confirm
+            </span>
+            <input
+              ref={typedRef}
+              className="sth-input"
+              value={text}
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              onChange={(e) => setTyped({ for: request, text: e.target.value })}
+              onKeyDown={(e) => e.key === 'Enter' && act()}
+            />
+          </label>
+        )}
         <div className="sth-dialog-actions" hidden={request.wait}>
           <button ref={cancelRef} type="button" className="sth-btn" onClick={onClose}>
             Cancel
@@ -858,11 +887,8 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
             ref={actionRef}
             type="button"
             className={`sth-btn ${request.danger ? 'sth-btn--danger' : 'sth-btn--primary'}`}
-            onClick={() => {
-              const ticked = Boolean(optionRef.current?.checked);
-              onClose();
-              request.onConfirm(ticked);
-            }}
+            disabled={!ready}
+            onClick={act}
           >
             {request.action}
           </button>
@@ -897,6 +923,17 @@ export const I = {
   files: () => (
     <G>
       <path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.2c.7 0 1.3.3 1.8.8l1 1.2c.5.5 1.1.8 1.8.8H18a2.5 2.5 0 0 1 2.5 2.5v6.2A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5z" />
+    </G>
+  ),
+  recents: () => (
+    <G>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </G>
+  ),
+  draft: () => (
+    <G>
+      <path d="M13 4H8a2.5 2.5 0 0 0-2.5 2.5v11A2.5 2.5 0 0 0 8 20h8a2.5 2.5 0 0 0 2.5-2.5v-8zM13 4v3.5a2 2 0 0 0 2 2h3.5" />
     </G>
   ),
   template: () => (

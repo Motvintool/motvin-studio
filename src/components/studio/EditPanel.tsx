@@ -94,7 +94,7 @@ import { FontPicker, useFamily, useFonts } from './FontPicker';
 import { ALIGN_GLYPHS, Choices, LineHeight, SLIDERS, TypeSettings, type FamilyWeights } from './TypeSettings';
 import { FontVarButton, LinkedStyle, StyleForm, StylesButton, StylesSection, styleSwatch, type StyleTools } from './StylesUI';
 import { readStyle } from '@/lib/studio/fontNames';
-import { ARTBOARD_GROUPS } from './ArtboardPresets';
+import { ARTBOARD_GROUPS } from '@/lib/studio/artboardSizes';
 import {
   addFontFile,
   listAt,

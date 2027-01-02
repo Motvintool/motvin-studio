@@ -28,7 +28,7 @@ const placeOf = (search: string) => {
 /** Keeps what's on the page now; `places` are the projects there still are. */
 export function noteShown(place: string, cards: number, projects: string[]) {
   const was = readShown().places ?? {};
-  const known = ['files', 'favourites', 'trash', ...projects];
+  const known = ['files', 'drafts', 'favourites', 'trash', ...projects];
   const places = Object.fromEntries(known.filter((k) => was[k] !== undefined).map((k) => [k, was[k]]));
   places[place] = cards;
   try {

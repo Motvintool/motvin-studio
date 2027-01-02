@@ -14,6 +14,17 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       {
+        // /studio goes to /studio/, as nginx does on motvin.com (Vite's own answer is a page linking to /studio/studio).
+        name: 'studio-slash',
+        configureServer: (server) => {
+          server.middlewares.use((req, res, next) => {
+            if (!/^\/studio(\?|$)/.test(req.url ?? '')) return next();
+            res.writeHead(302, { Location: req.url!.replace('/studio', '/studio/') });
+            res.end();
+          });
+        },
+      },
+      {
         // The theme and the grey cards' count go on <html> before the first paint, as the site's layout did.
         name: 'studio-first-paint-script',
         transformIndexHtml: (html) => html.replace('<!--FIRST_PAINT-->', `<script>${THEME_SCRIPT};${SHOWN_SCRIPT}</script>`),

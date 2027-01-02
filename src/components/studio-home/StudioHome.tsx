@@ -29,6 +29,7 @@ import {
   type StudioFile,
   type StudioProject,
 } from '@/lib/studio/files';
+import { blankBoard, type ArtboardPreset } from '@/lib/studio/artboardSizes';
 import type { Cover } from '@/lib/studio/cover';
 import { bringCovers, CantBring, wholeFile } from '@/lib/studio/fileDown';
 import { fadeTo, pageReady, pageStarted } from '@/lib/studio/pageFade';
@@ -60,6 +61,7 @@ import {
   type MenuItem,
 } from './common';
 import { useNear } from './useNear';
+import { Templates } from './Templates';
 import { NameInput, NEW_PROJECT_EVENT, StudioShell } from './StudioShell';
 
 /**
@@ -67,7 +69,7 @@ import { NameInput, NEW_PROJECT_EVENT, StudioShell } from './StudioShell';
  * templates and trash. Files live in this browser for now (see lib/studio/files).
  */
 
-type View = 'files' | 'favourites' | 'templates' | 'trash';
+type View = 'files' | 'drafts' | 'favourites' | 'templates' | 'trash';
 const PAGE = 48;
 /** Pictures the page waits for (a moment) before it first shows, so it opens complete: about a screen of them. */
 const FIRST = 12;
@@ -82,15 +84,17 @@ function pictureUrl(c: Cover, dark: boolean, ink: string): string | null {
   urls.set(c, known);
   return known.get(key)!;
 }
-const SIZES = [16, 20, 24, 32, 48];
 const SORTS: { value: FileSort; label: string }[] = [
   { value: 'updated', label: 'Last modified' },
   { value: 'created', label: 'Date created' },
   { value: 'name', label: 'Name' },
 ];
 
-export function StudioHome({ owner, view, projectId }: { owner: string; view: View; projectId: string | null }) {
+export function StudioHome({ owner, ...to }: { owner: string; view: View; projectId: string | null }) {
   const router = useRouter();
+  // The place on the page. Another one asked for (`to`) takes over once its files are read and drawn, so its title,
+  // files and pictures change in one go: never a new title over the last place's files, nor cards flashing grey.
+  const [{ view, projectId }, setAt] = useState<{ view: View; projectId: string | null }>(to);
   const [files, setFiles] = useState<FileRow[]>(NO_FILES);
   const [total, setTotal] = useState(0);
   const [limit, setLimit] = useState(PAGE);
@@ -103,7 +107,6 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   const [sortDesc, setSortDesc] = useState(false);
   useEffect(() => {
     const saved = readSettings();
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage exists only after mount
     setLayout(saved.view);
     setSort(saved.sort);
     setSortDesc(saved.sortDesc);
@@ -121,40 +124,49 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   const online = useOnline();
   const fileInput = useRef<HTMLInputElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const body = useRef<HTMLElement>(null);
 
-  const scope = view === 'trash' ? 'trash' : view === 'favourites' ? 'favourites' : (projectId ?? 'all');
+  const scope = to.view === 'trash' || to.view === 'favourites' || to.view === 'drafts' ? to.view : (to.projectId ?? 'all');
+  const going = `${to.view} ${to.projectId ?? ''}`;
+  const here = `${view} ${projectId ?? ''}`;
+  // (A fresh search box there, so an old query can't hide its files. Templates has nothing to read.)
+  const [asked, setAsked] = useState(going);
+  if (asked !== going) {
+    setAsked(going);
+    setSearch('');
+    if (to.view === 'templates') setAt(to);
+  }
   const project = projects.find((p) => p.id === projectId) ?? null;
 
-  const shown = useRef(false);
+  const shown = useRef<string | null>(null);
   const latest = useRef(0);
   const load = useCallback(async () => {
     const mine = ++latest.current;
     const [page, p] = await Promise.all([listFiles({ owner, scope, tool, search, sort, desc: sortDesc, offset: 0, limit }), listProjects(owner)]);
-    if (!shown.current) {
-      shown.current = true;
-      await Promise.race([makePictures(owner, page.items.slice(0, FIRST)), new Promise((r) => setTimeout(r, 250))]);
-    }
+    if (shown.current !== going) await Promise.race([makePictures(owner, page.items.slice(0, FIRST)), new Promise((r) => setTimeout(r, 250))]);
     if (mine !== latest.current) return; // (asked again since: that one has the newer list)
+    shown.current = going;
     setFiles(page.items);
     setTotal(page.total);
     setProjects(p);
     setLoaded(true);
+    setAt({ view: to.view, projectId: to.projectId });
     // (The grey page shows as many next time.)
-    if (!search) noteShown(projectId ?? view, page.total, p.map((x) => x.id)); // prettier-ignore
-  }, [owner, scope, tool, search, sort, sortDesc, limit, projectId, view]);
+    if (!search) noteShown(to.projectId ?? to.view, page.total, p.map((x) => x.id)); // prettier-ignore
+  }, [owner, scope, tool, search, sort, sortDesc, limit, going, to.projectId, to.view]);
 
   useEffect(() => {
-    if (view === 'templates') return;
+    latest.current++; // (a list still being read for the last place stays away)
+    if (to.view === 'templates') return;
     const run = () => void load().catch(() => showToast('Could not read your files in this browser.'));
     run();
     return onFilesChange(run);
-  }, [load, view, showToast]);
+  }, [load, to.view, showToast]);
 
-  // Another place (Trash, a project): a fresh search box, so an old query can't hide its files.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- the place comes from the address
-    setSearch('');
-  }, [view, projectId]);
+  // Another place starts at its top.
+  useLayoutEffect(() => {
+    body.current?.closest('.sth-main')?.scrollTo(0, 0);
+  }, [here]);
 
   // "/" focuses search, like most design tools.
   useEffect(() => {
@@ -189,10 +201,21 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     fadeTo(() => router.push(`/studio/icon/${file.id}`));
   };
 
-  const newIcon = async (size = readSettings().defaultSize) => {
-    const s = readSettings();
-    const file = await createFile(owner, { name: 'Untitled', source: blankIcon(size, s.defaultStroke), projectId });
-    fadeTo(() => router.push(`/studio/icon/${file.id}`));
+  /** A new file at a template's size, named after it: icons on the pixel grid, the rest on a free canvas. */
+  const making = useRef(false);
+  const newTemplate = async (kind: string, { name, w, h }: ArtboardPreset) => {
+    if (making.current) return; // (a double click makes one file)
+    making.current = true;
+    try {
+      const icon = kind === 'Icon';
+      const source = icon ? blankIcon(w, readSettings().defaultStroke) : blankBoard(w, h);
+      const file = await createFile(owner, { name, source, frames: [{ id: 'main', name, source, x: 0, y: 0 }], tool: icon ? 'icon' : 'logo', projectId });
+      fadeTo(() => router.push(`/studio/icon/${file.id}`));
+    } catch (e) {
+      showToast((e as Error).message);
+    } finally {
+      making.current = false;
+    }
   };
 
   // N makes a new icon and ⌘O imports SVG files, as the empty page's quick-start list shows.
@@ -279,9 +302,9 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   /** Move to project…: the same list in both views, with a tick on where it is and a word when it's moved. */
   const moveItems = (f: FileRow): MenuItem[] => [
     {
-      label: 'My files (no project)',
+      label: 'Drafts (no project)',
       checked: f.projectId === null,
-      onSelect: () => void updateFile(owner, f.id, { projectId: null }, { touch: false }).then(() => showToast('Moved to My files')),
+      onSelect: () => void updateFile(owner, f.id, { projectId: null }, { touch: false }).then(() => showToast('Moved to Drafts')),
     },
     ...projects.map((p) => ({
       label: `${p.name}`,
@@ -384,11 +407,21 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     );
   };
 
-  const title = view === 'trash' ? 'Trash' : view === 'favourites' ? 'Favourites' : view === 'templates' ? 'Templates' : project ? project.name : 'My files';
-  const active = view === 'files' ? (projectId ?? 'files') : view;
+  const title =
+    view === 'trash'
+      ? 'Trash'
+      : view === 'favourites'
+        ? 'Favourites'
+        : view === 'templates'
+          ? 'Templates'
+          : view === 'drafts'
+            ? 'Drafts'
+            : project
+              ? project.name
+              : 'Recents';
+  const active = to.view === 'files' ? (to.projectId ?? 'files') : to.view;
   const { resolved: shade } = useStudioTheme();
   // More of them as you scroll down, and pictures only for the ones you get to.
-  const body = useRef<HTMLElement>(null);
   const more = files.length < total;
   const showMore = useCallback(() => setLimit((l) => l + PAGE), []);
   const near = useNear(
@@ -585,7 +618,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
         />
       </header>
 
-      {view === 'files' && <DriveNudge owner={owner} onDone={showToast} />}
+      {(view === 'files' || view === 'drafts') && <DriveNudge owner={owner} onDone={showToast} />}
 
       <section
         ref={body}
@@ -603,7 +636,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
         }}
       >
         {view === 'templates' ? (
-          <Templates onNew={(s) => void newIcon(s)} onLibrary={() => router.push('/icons')} onImport={() => fileInput.current?.click()} />
+          <Templates onPick={(kind, p) => void newTemplate(kind, p)} />
         ) : !loaded ? (
           <SkeletonFiles />
         ) : files.length === 0 ? (
@@ -652,6 +685,9 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                     <img className={thumbs.get(f.id)!.fill ? 'is-fill' : undefined} src={thumbs.get(f.id)!.url!} alt="" />
                   ) : null}
                 </button>
+                <span className="sth-card-kind">
+                  <ToolTile tool="icon" size={28} />
+                </span>
                 {view !== 'trash' && (
                   <button
                     type="button"
@@ -667,7 +703,6 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                   </button>
                 )}
                 <div className="sth-card-meta">
-                  <ToolTile tool="icon" size={28} />
                   <div className="sth-card-text">
                     {renaming === f.id ? (
                       <NameInput
@@ -825,6 +860,13 @@ function Empty({
         <p>Star a file to keep it here.</p>
       </div>
     );
+  if (view === 'drafts')
+    return (
+      <div className="sth-empty">
+        <h2>No drafts</h2>
+        <p>Files that aren’t in a project show here.</p>
+      </div>
+    );
   if (view === 'trash')
     return (
       <div className="sth-empty">
@@ -868,46 +910,8 @@ function Empty({
   );
 }
 
-function Templates({ onNew, onLibrary, onImport }: { onNew: (size: number) => void; onLibrary: () => void; onImport: () => void }) {
-  return (
-    <>
-      <h2 className="sth-section-title">Blank icons</h2>
-      <div className="sth-grid sth-grid--templates">
-        {SIZES.map((s) => (
-          <button key={s} type="button" className="sth-template" onClick={() => onNew(s)}>
-            <span className="sth-template-art">
-              <span className="sth-template-frame" style={{ width: 24 + s * 1.6, height: 24 + s * 1.6 }} />
-            </span>
-            <strong>
-              {s} × {s}
-            </strong>
-            <small>{s === 24 ? 'The standard UI icon' : s < 24 ? 'Small, dense UI' : 'Large, detailed'}</small>
-          </button>
-        ))}
-      </div>
-      <h2 className="sth-section-title">Start from something</h2>
-      <div className="sth-grid sth-grid--templates">
-        <button type="button" className="sth-template" onClick={onLibrary}>
-          <span className="sth-template-art">
-            <I.icon />
-          </span>
-          <strong>A Motvin icon</strong>
-          <small>Pick one in the library, then Studio</small>
-        </button>
-        <button type="button" className="sth-template" onClick={onImport}>
-          <span className="sth-template-art">
-            <I.upload />
-          </span>
-          <strong>Your SVG files</strong>
-          <small>Import one or many</small>
-        </button>
-      </div>
-    </>
-  );
-}
-
 /**
- * On My files until Google Drive is connected: one click connects it, so files are kept safe and show up on every
+ * On Recents and Drafts until Google Drive is connected: one click connects it, so files are kept safe and show up on every
  * computer. Asked here rather than at sign-in, once Studio has been seen; kept connected from then on.
  */
 /** Safari clears what a site kept after seven days without a visit. */
