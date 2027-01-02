@@ -5,7 +5,8 @@ import { TINTS_ATTR, tintColours } from './letterColours';
 import { isFillLayers } from './fills';
 import { vectorLineWidth } from './files';
 import { textBox } from './text';
-import { instanceOf, moveInstances, rotateInstances, scaleInstances } from './symbols';
+import { INSTANCE_ATTR, instanceOf, moveInstances, rotateInstances, scaleInstances, SYMBOL_ATTR, writeMatrix } from './symbols';
+import { SET_ATTR, SET_BOX } from './variantNotes';
 import { multiply, parseTransform, type Matrix } from './transform';
 import { arcD, gridD, polarD, roundRadius, spiralD } from './draw';
 import { POLYGON_DEFAULT, spikyMarkup, STAR_DEFAULT } from './logo';
@@ -117,7 +118,31 @@ export function translateNodes(source: string, ids: number[], dx: number, dy: nu
         mapShape(n, (p) => [p[0] + dx, p[1] + dy]),
       ),
     );
+  edits.push(...moveSetBoxes(doc, ids, dx, dy));
   return applyEdits(source, edits);
+}
+
+/**
+ * A component set picked whole along with other layers moves box and all, like Figma's. (All its variants on their own
+ * move inside their box; the set picked by its name is followed by the editor.)
+ */
+function moveSetBoxes(doc: SvgDoc, ids: number[], dx: number, dy: number): TextEdit[] {
+  if (!doc.source.includes(`${SET_BOX}="`)) return [];
+  const on = new Set(ids);
+  const sets = new Map<string, SvgNode[]>();
+  for (const n of doc.nodes) {
+    const set = attr(n, SET_ATTR);
+    if (set && attr(n, SYMBOL_ATTR) !== undefined) sets.set(set, [...(sets.get(set) ?? []), n]);
+  }
+  return [...sets.values()].flatMap((mains) => {
+    const own = mains.flatMap((n) => shapesWithin(doc, n));
+    if (!own.every((id) => on.has(id)) || own.length >= shapesById(doc, ids).length) return [];
+    return mains.flatMap((n) => {
+      const box = (attr(n, SET_BOX) ?? '').split(' ').map(Number);
+      if (box.length !== 4 || !box.every(Number.isFinite)) return [];
+      return [setAttrEdit(n, SET_BOX, [box[0] + dx, box[1] + dy, box[2], box[3]].map((v) => fmt(v)).join(' '))];
+    });
+  });
 }
 
 export function flipNodes(source: string, ids: number[], axis: 'h' | 'v'): string {
@@ -831,21 +856,66 @@ export function setGrid(source: string, w: number, h: number): string {
   const k = Math.min(w / vw, h / vh);
   const ox = (w - vw * k) / 2;
   const oy = (h - vh * k) / 2;
-  const edits: TextEdit[] = [setAttrEdit(doc.root, 'viewBox', `0 0 ${fmt(w)} ${fmt(h)}`)];
-  const strokeOf = (n: SvgNode): Record<string, string> => {
-    const sw = parseFloat(attr(n, 'stroke-width') ?? '');
+  return applyEdits(source, [setAttrEdit(doc.root, 'viewBox', `0 0 ${fmt(w)} ${fmt(h)}`), ...moveAll(doc, k, ox - vx * k, oy - vy * k)]);
+}
+
+/**
+ * Everything on an artboard scaled by `k` and then moved, as one: shapes and clips by their points, groups with a
+ * transform of their own by that transform, component sets' boxes too. Instances go as wholes, still following their
+ * main (redrawing one keeps its top left where it is when its main moved, so that is counted in).
+ */
+function moveAll(doc: SvgDoc, k: number, dx: number, dy: number): TextEdit[] {
+  const edits: TextEdit[] = [];
+  const there: Matrix = [k, 0, 0, k, dx, dy];
+  const back: Matrix = [1 / k, 0, 0, 1 / k, -dx / k, -dy / k];
+  const mains = new Set(doc.nodes.map((n) => attr(n, SYMBOL_ATTR)).filter(Boolean));
+  const away = new Set<number>();
+  const all = new Set(doc.shapes);
+  const shapes = new Set<SvgNode>();
+  const stroke = (n: SvgNode): Record<string, string> => {
+    const sw = k === 1 ? NaN : parseFloat(attr(n, 'stroke-width') ?? '');
     return Number.isFinite(sw) ? { 'stroke-width': fmt(sw * k, 3) } : {};
   };
-  edits.push(...attrEdits(doc.root, strokeOf(doc.root)));
-  for (const n of descendants(doc, doc.root)) {
-    // p → (p − v)·k + offset: a scale about the one point that stays put, or a plain shift when k is 1.
-    let geo: Record<string, string> = {};
-    if (doc.shapes.includes(n)) {
-      geo = k === 1 ? mapShape(n, (p) => [p[0] - vx + ox, p[1] - vy + oy]) : scaleShape(n, k, k, [(ox - vx * k) / (1 - k), (oy - vy * k) / (1 - k)]);
+  const geometry = (n: SvgNode) => (k === 1 ? mapShape(n, (p) => [p[0] + dx, p[1] + dy]) : scaleShape(n, k, k, [dx / (1 - k), dy / (1 - k)]));
+  const walk = (n: SvgNode) => {
+    const main = attr(n, INSTANCE_ATTR);
+    const box = (attr(n, SET_BOX) ?? '').split(' ').map(Number);
+    if (box.length === 4 && box.every(Number.isFinite))
+      edits.push(setAttrEdit(n, SET_BOX, [box[0] * k + dx, box[1] * k + dy, box[2] * k, box[3] * k].map((v) => fmt(v)).join(' ')));
+    if (main !== undefined) {
+      const m = parseTransform(attr(n, 'transform'));
+      const inside = shapesWithin(doc, n);
+      if (!mains.has(main)) {
+        // Its main is elsewhere and stays as it is: the instance itself is scaled.
+        for (const id of inside) away.add(id);
+        edits.push(setAttrEdit(n, 'transform', writeMatrix(multiply(there, m))));
+        return;
+      }
+      // (Where its drawing starts, in its own space: the redraw moves it back by how far that went.)
+      const inner = parseSvg(`<svg>${doc.source.slice(n.openEnd, n.closeStart)}</svg>`);
+      const at = selectionBounds(
+        inner,
+        inner.shapes.map((x) => x.id),
+      ) ?? [0, 0];
+      const went: Matrix = [1, 0, 0, 1, at[0] * (k - 1) + dx, at[1] * (k - 1) + dy];
+      edits.push(setAttrEdit(n, 'transform', writeMatrix(multiply(multiply(multiply(there, m), back), went))));
+      return;
     }
-    edits.push(...attrEdits(n, { ...geo, ...strokeOf(n) }));
-  }
-  return applyEdits(source, edits);
+    if (all.has(n)) {
+      shapes.add(n);
+      return;
+    }
+    const own = n === doc.root ? undefined : attr(n, 'transform');
+    edits.push(...attrEdits(n, { ...(own ? { transform: writeMatrix(multiply(multiply(there, parseTransform(own)), back)) } : {}), ...stroke(n) }));
+    for (const c of n.children) walk(doc.nodes[c]);
+  };
+  walk(doc.root!);
+  const clips = clipShapes(
+    doc,
+    doc.shapes.map((n) => n.id).filter((id) => !away.has(id)),
+  );
+  for (const n of [...shapes, ...clips.filter((c) => !shapes.has(c))]) edits.push(...attrEdits(n, { ...geometry(n), ...stroke(n) }));
+  return edits;
 }
 
 /**
@@ -973,24 +1043,7 @@ export function resizeArtboard(source: string, left: number, top: number, w: num
   ];
   const dx = left - vx;
   const dy = top - vy;
-  if (dx || dy) {
-    // Instances move by their transform (their shapes are drawn from the main component).
-    const moved = moveInstances(
-      doc,
-      doc.shapes.map((n) => n.id),
-      dx,
-      dy,
-    );
-    edits.push(...moved.edits);
-    const all = doc.shapes.map((n) => n.id);
-    for (const n of [...shapesById(doc, moved.rest), ...clipShapes(doc, all)])
-      edits.push(
-        ...attrEdits(
-          n,
-          mapShape(n, (p) => [p[0] + dx, p[1] + dy]),
-        ),
-      );
-  }
+  if (dx || dy) edits.push(...moveAll(doc, 1, dx, dy));
   return applyEdits(source, edits);
 }
 
@@ -1461,7 +1514,8 @@ export type LayerOrder = 'forward' | 'backward' | 'front' | 'back';
  */
 export function reorderNodes(source: string, ids: number[], order: LayerOrder): EditResult {
   const doc = parseSvg(source);
-  const nodes = outermost(doc, ids);
+  // A group (a component or an instance too) picked whole moves as one layer, like Figma.
+  const nodes = pickedLayers(doc, ids);
   if (!nodes.length) return { source };
   const chosen = new Set(nodes.map((n) => n.id));
   const markups = nodes.map((n) => source.slice(n.start, n.end));

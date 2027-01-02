@@ -161,6 +161,35 @@ function soleSet(doc: SvgDoc): string | null {
 const foldKey = (n: SvgNode) => (componentKind(n) ? -n.id - 1 : n.id);
 const isFolded = (n: SvgNode, folds: Set<number>) => (componentKind(n) ? !folds.has(-n.id - 1) : folds.has(n.id));
 
+/** The folds of a changed file: each goes to the group with the same name in the same place (the first of its name, the second…). */
+export function moveFolds(was: SvgDoc, now: SvgDoc, folds: Set<number>): Set<number> {
+  const groups = (d: SvgDoc) => d.nodes.filter((n) => n.tag === 'g');
+  const [a, b] = [groups(was), groups(now)];
+  if (a.length === b.length && a.every((n, i) => n.id === b[i].id)) return folds;
+  const places = (list: SvgNode[]) => {
+    const paths = new Map<number, string>();
+    const counts = new Map<string, number>();
+    return new Map(
+      list.map((n) => {
+        const base = `${n.parent === null ? '' : (paths.get(n.parent) ?? '')}/${attr(n, 'data-name') ?? ''}`;
+        const k = counts.get(base) ?? 0;
+        counts.set(base, k + 1);
+        paths.set(n.id, `${base}#${k}`);
+        return [`${base}#${k}`, n.id] as const;
+      }),
+    );
+  };
+  const to = places(b);
+  const next = new Set<number>();
+  for (const [place, id] of places(a)) {
+    const there = to.get(place);
+    if (there === undefined) continue;
+    if (folds.has(id)) next.add(there);
+    if (folds.has(-id - 1)) next.add(-there - 1);
+  }
+  return next;
+}
+
 function LayersPanelView({
   doc,
   name,
@@ -295,6 +324,16 @@ function LayersPanelView({
   // Kept per artboard and free layer, so opening another one changes nothing in the list.
   const [folds, setFolds] = useState<Record<string, Set<number>>>({});
   const litId = useSyncExternalStore(subscribeLayerHover, canvasHoverId, () => null);
+  // A change that adds or takes layers moves the numbers groups are kept by: the folds follow their groups.
+  const [foldDoc, setFoldDoc] = useState({ id: activeId, doc });
+  if (foldDoc.doc !== doc || foldDoc.id !== activeId) {
+    setFoldDoc({ id: activeId, doc });
+    const was = folds[activeId];
+    if (was?.size && foldDoc.id === activeId) {
+      const next = moveFolds(foldDoc.doc, doc, was);
+      if (next !== was) setFolds({ ...folds, [activeId]: next });
+    }
+  }
   const folded = folds[activeId] ?? NO_FOLDS;
   /** The component sets folded away, by their key. */
   const [foldedSets, setFoldedSets] = useState<Set<string>>(new Set());

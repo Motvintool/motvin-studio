@@ -2759,6 +2759,8 @@ export function StudioCanvas({
         {/* Picked text, like Figma: a line under its words, and no outline round its letters. */}
         {doc.shapes
           .filter((n) => selected.has(n.id) && n.id !== typing?.id && attr(n, TEXT_ATTR) !== undefined && !hiddenSource(doc, n, selected))
+          // (A hidden one in a bigger pick has no words to underline; picked alone, its line says where it is.)
+          .filter((n) => selected.size === 1 || inherited(doc, n, 'visibility') !== 'hidden')
           .map((n) => (
             <TextLines
               key={`tl${n.id}`}

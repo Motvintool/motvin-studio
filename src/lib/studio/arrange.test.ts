@@ -34,6 +34,19 @@ describe('layer order', () => {
     expect(tags(reorderNodes(ICON, [rect], 'backward').source)).toEqual(['path', 'rect', 'circle']);
     expect(tags(reorderNodes(ICON, [rect], 'back').source)).toEqual(['rect', 'path', 'circle']);
   });
+  it('moves a group picked whole as one layer, and a layer of it within it', () => {
+    const svg = '<svg viewBox="0 0 24 24"><g data-name="A"><rect width="2" height="2"/><circle r="1"/></g><path d="M0 0H4"/></svg>';
+    const ids = [idOf(svg, 'rect'), idOf(svg, 'circle')];
+    const front = reorderNodes(svg, ids, 'front');
+    expect(front.source.indexOf('<path')).toBeLessThan(front.source.indexOf('<g'));
+    expect(front.select).toHaveLength(2);
+    const back = reorderNodes(front.source, front.select!, 'back').source;
+    expect(back.indexOf('<g')).toBeLessThan(back.indexOf('<path'));
+    const inner = reorderNodes(svg, [ids[0]], 'front').source;
+    expect(inner.indexOf('<circle')).toBeLessThan(inner.indexOf('<rect'));
+    expect(inner.indexOf('<rect')).toBeLessThan(inner.indexOf('</g>'));
+  });
+
   it('keeps the moved shape selected', () => {
     const r = reorderNodes(ICON, [idOf(ICON, 'path')], 'front');
     expect(r.select!.map((id) => parseSvg(r.source).nodes[id].tag)).toEqual(['path']);

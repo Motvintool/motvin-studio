@@ -132,6 +132,58 @@ function SideMenu({ row, items, onDone }: { row: DOMRect; items: MenuItem[]; onD
   );
 }
 
+/**
+ * The keyboard in an open menu, like Figma's: arrows walk its rows (from the ticked one), → and ← go into a side menu
+ * and back, Enter picks, and a letter jumps to the next row that starts with it. None of them reach the canvas.
+ */
+function walkMenu(menu: HTMLElement | null, e: KeyboardEvent): void {
+  const on = document.activeElement as HTMLElement | null;
+  const inside = !!on && !!menu?.contains(on);
+  if (!menu || e.metaKey || e.ctrlKey || e.altKey || (!inside && on?.matches('input, textarea, [contenteditable="true"]'))) return;
+  const level = (inside && on.closest<HTMLElement>('[role="menu"]')) || menu;
+  const rows = [...level.querySelectorAll<HTMLButtonElement>('button.mvs-menu-item:not(:disabled)')].filter((b) => b.closest('[role="menu"]') === level);
+  const at = rows.indexOf(on as HTMLButtonElement);
+  const go = (k: number) => rows[(k + rows.length) % rows.length]?.focus();
+  const ticked = rows.filter((b) => b.getAttribute('aria-checked') === 'true');
+  const from = at >= 0 || ticked.length !== 1 ? at : rows.indexOf(ticked[0]);
+  const side = at >= 0 && rows[at].getAttribute('aria-haspopup') === 'menu';
+  if (e.key === 'ArrowDown') go(from + 1);
+  else if (e.key === 'ArrowUp') go(from < 0 ? -1 : from - 1);
+  else if (e.key === 'Home') go(0);
+  else if (e.key === 'End') go(-1);
+  else if (side && ['ArrowRight', 'Enter', ' '].includes(e.key)) {
+    const row = rows[at];
+    row.click();
+    // (Its side menu is there a moment later.)
+    setTimeout(() => row.parentElement?.querySelector<HTMLButtonElement>('[role="menu"] button.mvs-menu-item:not(:disabled)')?.focus(), 30);
+  } else if (e.key === 'Enter' || e.key === ' ') rows[at]?.click();
+  else if (e.key === 'ArrowLeft') {
+    if (level !== menu) level.closest('.mvs-menu-subrow')?.querySelector<HTMLButtonElement>('button.mvs-menu-item')?.focus();
+  } else if (e.key.length === 1) {
+    const order = rows.map((_, i) => rows[(from + 1 + i) % rows.length]);
+    order.find((b) => (b.querySelector('.mvs-menu-label') ?? b).textContent?.trim().toLowerCase().startsWith(e.key.toLowerCase()))?.focus();
+  } else if (e.key !== 'ArrowRight') return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+/**
+ * The same keys in the lists that aren't a ContextMenu (an effect's kind, align, copy as, a tool's own): one place for
+ * all of them. A tool's list leaves letters to the tools, whose shortcuts it shows; the app menu has a search of its own.
+ */
+export function useMenuKeys(): void {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || document.querySelector('.mvs-context')) return;
+      const menu = [...document.querySelectorAll<HTMLElement>('.mvs-menu-pop[role="menu"]:not(.mvs-appmenu-pop, .mvs-appmenu-sub)')].at(-1);
+      if (!menu || (e.key.length === 1 && e.key !== ' ' && menu.matches('.mvs-tool-pop'))) return;
+      walkMenu(menu, e);
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, []);
+}
+
 /** Right-click menu at the pointer, in the same style as the menu bar. Kept inside the window. */
 export function ContextMenu({
   at,
@@ -161,7 +213,7 @@ export function ContextMenu({
   useEffect(() => {
     if (!at) return;
     const close = (e: Event) => {
-      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return;
+      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return walkMenu(ref.current, e as KeyboardEvent);
       // Esc only closes the menu; it doesn't also step out of the selection.
       if (e.type === 'keydown') e.stopPropagation();
       if ((e.type === 'pointerdown' || e.type === 'wheel') && ref.current?.contains(e.target as Node)) return;

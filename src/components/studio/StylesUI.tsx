@@ -1,18 +1,19 @@
 'use client';
 
-import { localOnly } from '@/lib/studio/libraries';
+import { localOnly, privateName } from '@/lib/studio/libraries';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { GradientEditor } from './FillCard';
 import { AppliedEffects, paintChip, paintText, Section, TypeRows, type LogoTools } from './EditPanel';
 import { Eye } from './LayersPanel';
 import { ContextMenu, type MenuItem } from './MenuBar';
-import type { GridStyleTools } from './LayoutGridPanel';
+import { LayoutGridSection, type GridStyleTools } from './LayoutGridPanel';
 import { SLIDERS, TypePreview, TypeSettings, type FamilyWeights } from './TypeSettings';
-import { besidePanel, useDismiss, type PopAt } from './popover';
+import { besidePanel, readyToName, readyToType, useDismiss, type PopAt } from './popover';
 import { DETACH, HEX, HexAlpha, IconBtn, StyleVarSlot, VAR_ICON, VarContext, VarLibrary, type VarTools } from './VariablesUI';
 import { dragByHead } from './popDrag';
 import { parseSvg } from '@/lib/studio/svgDoc';
+import { parseLayout } from '@/lib/studio/layoutGrid';
 import { exportSvg } from '@/lib/studio/share';
 import { DEFAULT_GRADIENT } from '@/lib/studio/logo';
 import { applyEffectStyle, topFill, type ColourStyle, type EffectStyle, type Paint, type StyleFill, type TextStyle, settleStyles } from '@/lib/studio/styles';
@@ -66,6 +67,13 @@ const linkedId = (tools: StyleTools, kind: StyleKind, paint?: Paint) =>
 const PLUS = 'M12 5v14M5 12h14';
 const CLOSE = 'M6 6l12 12M18 6L6 18';
 const SEARCH = 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4';
+
+/** Figma's Go to style definition: the library's own file opens in a new tab, at this style. */
+export const openDefinition = (s: { id: string; lib?: { id: string } }) => s.lib && window.open(`/studio/icon/${s.lib.id}#style=${s.id}`, '_blank', 'noopener');
+/** An arrow out of a box: it opens somewhere else. */
+export const GOES = 'M14 5h5v5M19 5l-8 8M10 6H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-3';
+/** A style kept out of what the file publishes. */
+const kept = (s: AnyStyle) => !!s.hidden || privateName(s.name);
 
 const freshId = () => Math.random().toString(36).slice(2, 10);
 /** Copies of styles, each right under its own, like Figma's. */
@@ -226,6 +234,16 @@ function StyleList({
           onSelect: () => duplicateStyles(tools, kind, ids),
         },
         {
+          label: ids.every((id) => all.find((x) => x.id === id)?.hidden) ? 'Show when publishing' : 'Hide when publishing',
+          onSelect: () => {
+            const hidden = ids.every((id) => all.find((x) => x.id === id)?.hidden) ? undefined : true;
+            tools.onArrange(
+              kind,
+              all.map((x) => (ids.includes(x.id) ? { ...x, hidden } : x)),
+            );
+          },
+        },
+        {
           label: 'Add new folder',
           onSelect: () => {
             const taken = new Set(all.map((x) => groupOf(x.name)));
@@ -301,6 +319,18 @@ function StyleList({
                 className={`mvs-style-row${s.id === current ? ' is-on' : ''}`}
                 title={s.description || undefined}
                 onClick={() => onPick(s.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    items: [
+                      { label: 'Go to style definition', onSelect: () => openDefinition(s) },
+                      { label: 'Select layers with this style', onSelect: () => tools.onSelectUses(kind, s.id) },
+                    ],
+                  });
+                }}
               >
                 <StyleMark kind={kind} style={s} />
                 <span className="mvs-style-name">{s.name.split('/').join(' / ')}</span>
@@ -319,23 +349,18 @@ function StyleList({
                   rename(inFolder(g), (s) => to + s.name.slice(g.length));
                 })
               ) : (
-                <button
-                  type="button"
-                  aria-expanded={!shut.has(g)}
-                  onDoubleClick={() => setNaming(`/${g}`)}
-                  onClick={() =>
+                <FolderHead
+                  name={g}
+                  shut={shut.has(g) && !q}
+                  onName={() => setNaming(`/${g}`)}
+                  onToggle={() =>
                     setShut((now) => {
                       const next = new Set(now);
                       if (!next.delete(g)) next.add(g);
                       return next;
                     })
                   }
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                    <path d={shut.has(g) && !q ? 'm9 7 5 5-5 5' : 'm7 10 5 5 5-5'} />
-                  </svg>
-                  {g.split('/').join(' / ')}
-                </button>
+                />
               )}
             </div>
           )}
@@ -395,6 +420,11 @@ function StyleList({
                       <span className="mvs-style-label">{leafOf(s.name)}</span>
                       {styleNote(kind, s) && <em>{kind === 'text' ? ` · ${styleNote(kind, s)}` : styleNote(kind, s)}</em>}
                     </button>
+                  )}
+                  {kept(s) && (
+                    <span className="mvs-style-kept" role="img" aria-label="Hidden when publishing" title="Hidden when publishing">
+                      <Eye off />
+                    </span>
                   )}
                   <span className="mvs-style-edit">
                     <IconBtn label={`Edit ${leafOf(s.name)}`} d={SLIDERS} on={editing === s.id} onClick={(e) => onEdit(s, e.currentTarget)} />
@@ -792,7 +822,18 @@ function StylesPop({ kind, tools, at, onClose }: { kind: StyleKind; tools: Style
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
               <path d={SEARCH} />
             </svg>
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search styles" spellCheck={false} />
+            <input
+              ref={readyToType}
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && q.trim())
+                  e.currentTarget.closest('.mvs-fx-pop-body')?.querySelector<HTMLElement>('button.mvs-style-row, .mvs-style-use')?.click();
+              }}
+              placeholder="Search"
+              aria-label="Search styles"
+              spellCheck={false}
+            />
           </label>
           <div className="mvs-styles-scroll">
             {!found && <p className="mvs-styles-none">{list.length ? 'No styles match.' : `No ${ONE[kind]}s.`}</p>}
@@ -856,6 +897,7 @@ export function LinkedStyle({
         <span>{leafOf(style.name)}</span>
         {kind === 'text' && <em>{sizeOf(style as TextStyle)}</em>}
       </button>
+      {style.lib && <IconBtn label="Go to style definition" d={GOES} onClick={() => openDefinition(style)} />}
       {!style.lib && (
         <IconBtn
           label="Edit style"
@@ -886,6 +928,22 @@ export function StylesSection({
   const pastable = menu ? (['text', 'colour', 'effect'] as const).flatMap((k) => (clipped(k).length ? clipItems(local, k, []) : [])) : [];
   const edit = (kind: StyleKind, style: AnyStyle, el: HTMLElement) =>
     setEditing(editing?.style.id === style.id ? null : { kind, style, isNew: false, at: besidePanel(el, 420) });
+  // Opened by another file's Go to style definition: at that style, its form open.
+  const first = useRef(local);
+  useEffect(() => {
+    const id = /^#style=([\w-]+)$/.exec(location.hash)?.[1];
+    if (!id) return;
+    const t = setTimeout(() => {
+      history.replaceState(history.state, '', location.pathname + location.search);
+      const row = document.querySelector<HTMLElement>(`aside [data-style="${id}"]`);
+      const kind = (['text', 'colour', 'effect'] as const).find((k) => listOf(first.current, k).some((s) => s.id === id));
+      if (!row || !kind) return;
+      row.scrollIntoView({ block: 'center' });
+      setEditing({ kind, style: listOf(first.current, kind).find((s) => s.id === id)!, isNew: false, at: besidePanel(row, 420) });
+    }, 300);
+    return () => clearTimeout(t);
+  }, []);
+  const [madeGrid, setMadeGrid] = useState<GridEditing | null>(null);
   return (
     <Section
       title="Styles"
@@ -909,7 +967,20 @@ export function StylesSection({
             onSelect: () => menu && setEditing({ kind, style: tools.draft(kind), isNew: true, at: besidePanel(menu.el, 330) }),
           }))
           // (It's made from the artboard's own grids.)
-          .concat(grids ? [{ label: 'Layout grid', onSelect: grids.onCreate, disabled: !grids.canCreate }] : [])
+          .concat(
+            grids
+              ? [
+                  {
+                    label: 'Layout grid',
+                    disabled: !grids.canCreate,
+                    onSelect: () => {
+                      const id = grids.onCreate();
+                      if (id && menu) setMadeGrid({ id, at: besidePanel(menu.el, 460), isNew: true });
+                    },
+                  },
+                ]
+              : [],
+          )
           .concat(pastable.length ? [{ kind: 'separator' }, ...pastable] : [])}
         onClose={() => setMenu(null)}
       />
@@ -930,86 +1001,196 @@ export function StylesSection({
           />
         </div>
       ))}
-      {!!grids?.list.length && <GridStyleList grids={grids} />}
+      {!!grids?.list.length && <GridStyleList grids={grids} made={madeGrid} />}
       {editing && <StyleCard key={`${editing.style.id}${editing.isNew}`} editing={editing} tools={tools} onClose={() => setEditing(null)} />}
     </Section>
   );
 }
 
+type GridEditing = { id: string; at: PopAt; isNew?: boolean };
 /** Layout grid styles: click gives one to this artboard; right-click renames, updates or deletes. */
-function GridStyleList({ grids }: { grids: GridStyleTools }) {
+function GridStyleList({ grids, made }: { grids: GridStyleTools; made: GridEditing | null }) {
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [naming, setNaming] = useState<string | null>(null);
+  const [editing, setEditing] = useState<GridEditing | null>(null);
+  // (One just made opens its box, like the other styles do.)
+  useEffect(() => void (made && setEditing(made)), [made]);
+  const [shut, setShut] = useState<string[]>([]);
+  const folders = [...new Set(grids.list.map((s) => groupOf(s.name)))].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : 0));
+  const open = grids.list.find((s) => s.id === editing?.id);
   return (
     <div>
       <h4 className="mvs-type-head">Layout grid styles</h4>
+      {open && <GridStyleCard key={open.id} style={open} grids={grids} at={editing!.at} isNew={editing!.isNew} onClose={() => setEditing(null)} />}
       <ContextMenu at={menu} items={menu?.items ?? []} onClose={() => setMenu(null)} />
       <div className="mvs-style-list" role="list">
-        {grids.list.map((s) => (
-          <div
-            key={s.id}
-            role="listitem"
-            className={`mvs-style-row${grids.linked?.id === s.id ? ' is-on' : ''}`}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setMenu({
-                x: e.clientX,
-                y: e.clientY,
-                items: [
-                  ...(grids.page ? [] : [{ label: 'Use on this artboard', onSelect: () => grids.onApply(s.id) }]),
-                  { label: 'Rename', onSelect: () => setNaming(s.id) },
-                  ...(grids.page
-                    ? []
-                    : [
-                        {
-                          label: 'Update to this artboard’s grids',
-                          disabled: !grids.canCreate || grids.linked?.id === s.id,
-                          onSelect: () => grids.onUpdate(s.id),
-                        },
-                      ]),
-                  { kind: 'separator' },
-                  { label: 'Delete style', onSelect: () => grids.onDelete(s.id) },
-                ],
-              });
-            }}
-          >
-            {naming === s.id ? (
-              <input
-                className="mvs-field mvs-field--wide"
-                autoFocus
-                defaultValue={s.name}
-                spellCheck={false}
-                aria-label="Style name"
-                onFocus={(e) => e.currentTarget.select()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') e.currentTarget.value = s.name;
-                  if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
-                  e.stopPropagation();
-                }}
-                onBlur={(e) => {
-                  const to = e.currentTarget.value.trim();
-                  if (to && to !== s.name) grids.onRename(s.id, to);
-                  setNaming(null);
-                }}
-              />
-            ) : (
-              <button
-                type="button"
-                className="mvs-style-use"
-                onClick={() => (grids.page ? setNaming(s.id) : grids.onApply(s.id))}
-                onDoubleClick={() => setNaming(s.id)}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                  <path d="M9 4v16M15 4v16M4 9h16M4 15h16" />
-                </svg>
-                <span className="mvs-style-name">{s.name}</span>
-              </button>
-            )}
+        {folders.map((g) => (
+          <div key={g || '-'}>
+            {g && <FolderHead name={g} shut={shut.includes(g)} onToggle={() => setShut(shut.includes(g) ? shut.filter((x) => x !== g) : [...shut, g])} />}
+            {!shut.includes(g) &&
+              grids.list
+                .filter((s) => groupOf(s.name) === g)
+                .map((s) => (
+                  <div
+                    key={s.id}
+                    role="listitem"
+                    className={`mvs-style-row${grids.linked?.id === s.id ? ' is-on' : ''}${editing?.id === s.id ? ' is-editing' : ''}`}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const at = besidePanel(e.currentTarget, 460);
+                      setMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        items: [
+                          ...(grids.page ? [] : [{ label: 'Use on this artboard', onSelect: () => grids.onApply(s.id) }]),
+                          { label: 'Edit style', onSelect: () => setEditing({ id: s.id, at }) },
+                          { label: 'Rename', onSelect: () => setNaming(s.id) },
+                          ...(grids.page
+                            ? []
+                            : [
+                                {
+                                  label: 'Update to this artboard’s grids',
+                                  disabled: !grids.canCreate || grids.linked?.id === s.id,
+                                  onSelect: () => grids.onUpdate(s.id),
+                                },
+                              ]),
+                          { kind: 'separator' },
+                          { label: 'Delete style', onSelect: () => grids.onDelete(s.id) },
+                        ],
+                      });
+                    }}
+                  >
+                    {naming === s.id ? (
+                      <input
+                        className="mvs-field mvs-field--wide"
+                        autoFocus
+                        defaultValue={s.name}
+                        spellCheck={false}
+                        aria-label="Style name"
+                        onFocus={(e) => e.currentTarget.select()}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') e.currentTarget.value = s.name;
+                          if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                          e.stopPropagation();
+                        }}
+                        onBlur={(e) => {
+                          const to = e.currentTarget.value.trim();
+                          if (to && to !== s.name) grids.onRename(s.id, to);
+                          setNaming(null);
+                        }}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className="mvs-style-use"
+                        onClick={(e) =>
+                          !grids.page ? grids.onApply(s.id) : setEditing(editing?.id === s.id ? null : { id: s.id, at: besidePanel(e.currentTarget, 460) })
+                        }
+                        onDoubleClick={() => setNaming(s.id)}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M9 4v16M15 4v16M4 9h16M4 15h16" />
+                        </svg>
+                        <span className="mvs-style-name">{leafOf(s.name)}</span>
+                      </button>
+                    )}
+                    <span className="mvs-style-edit">
+                      <IconBtn
+                        label={`Edit ${s.name}`}
+                        d={SLIDERS}
+                        on={editing?.id === s.id}
+                        onClick={(e) => setEditing(editing?.id === s.id ? null : { id: s.id, at: besidePanel(e.currentTarget, 460) })}
+                      />
+                    </span>
+                  </div>
+                ))}
           </div>
         ))}
       </div>
     </div>
+  );
+}
+
+/** A folder's row in the list of styles ("Advanced / Cards"): a click folds it. */
+function FolderHead({ name, shut, onToggle, onName }: { name: string; shut: boolean; onToggle: () => void; onName?: () => void }) {
+  const head = (
+    <button type="button" aria-expanded={!shut} onDoubleClick={onName} onClick={onToggle}>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <path d={shut ? 'm9 7 5 5-5 5' : 'm7 10 5 5 5-5'} />
+      </svg>
+      {name.split('/').join(' / ')}
+    </button>
+  );
+  return onName ? head : <div className="mvs-style-folder">{head}</div>;
+}
+
+/** A layout grid style's own form: its name and its grids. Every artboard that uses it follows. */
+function GridStyleCard({
+  style,
+  grids,
+  at,
+  isNew,
+  onClose,
+}: {
+  style: GridStyleTools['list'][number];
+  grids: GridStyleTools;
+  at: PopAt;
+  isNew?: boolean;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useDismiss(ref, onClose);
+  const name = useRef<HTMLInputElement | null>(null);
+  const fresh = useRef(isNew);
+  useEffect(() => void (fresh.current && readyToName(name.current)), []);
+  return createPortal(
+    <div ref={ref} className="mvs-app-portal">
+      <div className="mvs-fx-pop mvs-var-pop mvs-style-pop" role="dialog" aria-label="Edit layout grid style" style={at}>
+        <div className="mvs-fx-pop-head" onPointerDown={dragByHead}>
+          <span className="mvs-paint-pop-title">Edit layout grid style</span>
+          <IconBtn label="Close" d={CLOSE} onClick={onClose} />
+        </div>
+        <div className="mvs-fx-pop-body">
+          <div className="mvs-row">
+            <span className="mvs-row-label">Name</span>
+            <input
+              ref={name}
+              key={style.name}
+              className="mvs-field"
+              defaultValue={style.name}
+              aria-label="Name"
+              spellCheck={false}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+              onBlur={(e) => {
+                const to = e.target.value.trim();
+                if (to && to !== style.name) grids.onRename(style.id, to);
+                else e.target.value = style.name;
+              }}
+            />
+          </div>
+          <LayoutGridSection
+            title="Properties"
+            list={parseLayout(style.value)}
+            width={style.w}
+            height={style.w}
+            px={1}
+            kind="icon"
+            onChange={(list, key) => grids.onSave(style.id, list, key)}
+          />
+        </div>
+      </div>
+    </div>,
+    portalTo(),
   );
 }
 

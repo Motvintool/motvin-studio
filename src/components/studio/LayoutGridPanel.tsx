@@ -47,10 +47,13 @@ export type GridStyleTools = {
   linked: GridStyle | null;
   /** The artboard has grids to make one of. */
   canCreate: boolean;
-  onCreate: () => void;
+  /** (With nothing picked it says which one it made, whose box then opens.) */
+  onCreate: () => string | void;
   onApply: (id: string) => void;
   /** This artboard's grids become the style's, in every artboard that uses it. */
   onUpdate: (id: string) => void;
+  /** The style's own grids, changed in its form: every artboard that uses it follows. */
+  onSave: (id: string, grids: LayoutGrid[], key: string | null) => void;
   onRename: (id: string, name: string) => void;
   onDetach: () => void;
   onDelete: (id: string) => void;
@@ -523,7 +526,10 @@ export function LayoutGridSection({
   onChange,
   onPicked,
   styles,
+  title = 'Layout grid',
 }: {
+  /** In a style's form it's called something else, and nothing shows on the open artboard. */
+  title?: string;
   styles?: GridStyleTools;
   list: LayoutGrid[];
   width: number;
@@ -575,7 +581,7 @@ export function LayoutGridSection({
   const open = (el: HTMLElement, swap: number | null) => setPicker(picker ? null : { at: besidePanel(el, 380), swap });
   return (
     <Section
-      title="Layout grid"
+      title={title}
       action={
         <span className="mvs-side-acts">
           {styles && (list.length > 0 || styles.list.length > 0) && (
@@ -650,7 +656,7 @@ export function LayoutGridSection({
           presets={presets}
           best={bestPreset(width, height, px)}
           own={(k) => defaultLayout(k, width, undefined, px)}
-          onTry={(grids) => setGridPreview(grids && withPick(grids))}
+          onTry={(grids) => title === 'Layout grid' && setGridPreview(grids && withPick(grids))}
           onPick={(grids) => {
             onChange(withPick(grids), null);
             onPicked?.();

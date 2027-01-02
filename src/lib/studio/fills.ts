@@ -51,7 +51,9 @@ const keyOf = (node: SvgNode, prop: Paint) => (prop === 'fill' ? paintAttrOf(nod
 function patternOf(doc: SvgDoc, node: SvgNode | undefined, prop: Paint): SvgNode | undefined {
   const ref = gradientRef(node ? attr(node, keyOf(node, prop)) : undefined);
   if (!ref?.startsWith(PREFIX[prop])) return undefined;
-  return doc.nodes.find((n) => n.tag === 'pattern' && attr(n, 'id') === ref);
+  // (The one behind its copies per variable mode: that's the one to change.)
+  const at = (id: string) => doc.nodes.find((n) => n.tag === 'pattern' && attr(n, 'id') === id);
+  return at(ref.replace(/-vm-[0-9a-z]+$/, '')) ?? at(ref);
 }
 
 /** The shape's fill layers, bottom first; null when it has a single plain fill. */

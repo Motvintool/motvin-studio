@@ -14,6 +14,11 @@ const texts = (svg: string) =>
     .filter((x) => x.t);
 
 describe('text from other apps’ SVGs', () => {
+  it('keeps its layer name', async () => {
+    const out = await textToLayers('<svg viewBox="0 0 200 100"><text data-name="Price &amp; tax" x="10" y="40" font-size="20">Hi</text></svg>', opts);
+    const [{ n }] = texts(out);
+    expect(n.attrs.filter((a) => a.name === 'data-name').map((a) => a.value)).toEqual(['Price &amp; tax']);
+  });
   it('becomes editable Motvin text in the same place, size, colour and alignment', async () => {
     const out = await textToLayers(
       '<svg viewBox="0 0 200 100"><rect width="10" height="10"/><text x="100" y="40" font-family="Arial" font-size="20" fill="#ff0000" text-anchor="middle">Hello &amp; bye</text></svg>',

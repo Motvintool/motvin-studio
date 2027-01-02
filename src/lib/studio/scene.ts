@@ -31,10 +31,10 @@ export function asSvgNode(n: SceneNode, id: number): SvgNode {
 /**
  * Whether a move or resize of these shapes is plain: no component instance and no clip or mask in the drawing. Then
  * the scene's own maths gives the very text `translateNodes` and `setSelectionBox` would; otherwise those handle the
- * instances and clips (they move as wholes) and the scene follows.
+ * instances and clips (they move as wholes), and component sets' boxes, and the scene follows.
  */
 export function plainMove(source: string): boolean {
-  return !source.includes('data-mvs-instance="') && !/\s(clip-path|mask)="url\(/.test(source);
+  return !source.includes('data-mvs-instance="') && !source.includes('data-mvs-set-box="') && !/\s(clip-path|mask)="url\(/.test(source);
 }
 
 /** Moves the shapes by dx, dy (`translateNodes` on objects; for a plain drawing, see plainMove). */

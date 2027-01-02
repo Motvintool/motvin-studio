@@ -106,7 +106,7 @@ import { boardArt, strokedShapes, withBorder, withoutBorder } from '@/lib/studio
 import { gradientOf, setGradient, setSpiky, spikyOf, type Gradient } from '@/lib/studio/logo';
 import { FontPicker, useFamily, useFonts } from './FontPicker';
 import { ALIGN_GLYPHS, Choices, LineHeight, SLIDERS, TypeSettings, type FamilyWeights } from './TypeSettings';
-import { FontVarButton, LinkedStyle, StyleForm, StylesButton, StylesSection, styleSwatch, type StyleTools } from './StylesUI';
+import { FontVarButton, GOES, LinkedStyle, openDefinition, StyleForm, StylesButton, StylesSection, styleSwatch, type StyleTools } from './StylesUI';
 import { readStyle } from '@/lib/studio/fontNames';
 import { ARTBOARD_GROUPS } from '@/lib/studio/artboardSizes';
 import {
@@ -621,8 +621,14 @@ function EditTab({
   };
   const set = (updates: Record<string, string | null>, key: string | null = null) => apply((src) => setAttrsOn(src, targets, updates), key);
   /** A number field that can follow a variable (radius, stroke width, opacity), like Figma's: field or bound pill. */
-  const numSlot = (prop: NumberProp, label: string, field: ReactNode, ids = targets) =>
-    variables && ids.length ? (
+  const numSlot = (prop: NumberProp, label: string, field: ReactNode, ids = targets, slider?: ReactNode): ReactNode =>
+    slider ? (
+      // (Beside it, so the variable's button sits on the number and not on the slider's end.)
+      <>
+        {numSlot(prop, label, field, ids)}
+        {!(variables && ids.length && boundVariable(doc, ids, prop)) && slider}
+      </>
+    ) : variables && ids.length ? (
       <VarSlot
         tools={variables}
         scope={NUMBER_SCOPE[prop]}
@@ -748,7 +754,9 @@ function EditTab({
     apply(() => out, `rotate:${selKey}`);
   };
 
-  const stroke = shared('stroke');
+  // (No stroke and “none” are the same thing: several layers without one aren't mixed.)
+  const eachStroke = shared('stroke');
+  const stroke = eachStroke === MIXED && shared('stroke', 'none') === 'none' ? 'none' : eachStroke;
   const fill = shared('fill', 'black');
   const strokes = (v: string) => v !== '' && v !== 'none';
   const hasStroke = hasSel ? strokes(stroke) : doc.shapes.some((n) => strokes(inherited(doc, n, 'stroke') ?? ''));
@@ -973,20 +981,18 @@ function EditTab({
         {numSlot(
           'stroke-width',
           'Apply variable to stroke width',
-          <>
-            <NumberField value={numOr(shared('stroke-width', '1'), 1)} mixed={mixedWidth} min={0} step={unit / 4} onChange={setWidth} />
-            <input
-              type="range"
-              className="mvs-range"
-              min={0}
-              max={unit * 4}
-              step={unit / 4}
-              value={numOr(shared('stroke-width', '1'), 1)}
-              aria-label="Stroke width"
-              onChange={(e) => setWidth(Number(e.target.value))}
-            />
-          </>,
+          <NumberField value={numOr(shared('stroke-width', '1'), 1)} mixed={mixedWidth} min={0} step={unit / 4} onChange={setWidth} />,
           strokeIds,
+          <input
+            type="range"
+            className="mvs-range"
+            min={0}
+            max={unit * 4}
+            step={unit / 4}
+            value={numOr(shared('stroke-width', '1'), 1)}
+            aria-label="Stroke width"
+            onChange={(e) => setWidth(Number(e.target.value))}
+          />,
         )}
       </Row>
       {/* Where the stroke sits, like Figma's. An open line has no inside, so its stroke stays centred. */}
@@ -1944,14 +1950,14 @@ function EditTab({
               onPick={(w, h) => apply((src) => resizeArtboardPx(src, w, h), 'size:preset')}
               onSwap={() => apply((src) => resizeArtboardPx(src, sizeH, sizeW), 'size:swap')}
             />
-            {/* One size: the grid follows it (one square = one pixel), and the drawing scales to fit. */}
+            {/* Like a Figma frame's W and H: the artboard changes, the drawing keeps its size and place. */}
             <Row label="Size">
               <NumberField
                 value={sizeW}
                 suffix="W"
                 min={1}
                 max={6000}
-                onChange={(v) => apply((src) => setSize(src, v, ratioLock ? Math.max(1, Math.round((v * sizeH) / sizeW)) : sizeH), 'size:w')}
+                onChange={(v) => apply((src) => resizeArtboardPx(src, v, ratioLock ? Math.max(1, Math.round((v * sizeH) / sizeW)) : sizeH), 'size:w')}
               />
               {/* Lock aspect ratio, like Figma's: W and H change together. */}
               <button
@@ -1968,10 +1974,11 @@ function EditTab({
                 suffix="H"
                 min={1}
                 max={6000}
-                onChange={(v) => apply((src) => setSize(src, ratioLock ? Math.max(1, Math.round((v * sizeW) / sizeH)) : sizeW, v), 'size:h')}
+                onChange={(v) => apply((src) => resizeArtboardPx(src, ratioLock ? Math.max(1, Math.round((v * sizeW) / sizeH)) : sizeW, v), 'size:h')}
               />
             </Row>
-            <Row label="">
+            {/* The usual icon sizes, the drawing scaled with the artboard. */}
+            <Row label="Scale to">
               <Segmented
                 value={sizeW === sizeH ? String(sizeW) : ''}
                 options={['16', '20', '24', '32', '48']}
@@ -2358,27 +2365,26 @@ function EditTab({
               {numSlot(
                 'opacity',
                 'Apply variable to opacity',
-                <>
-                  <NumberField
-                    value={Math.round(numOr(opacity, 1) * 100)}
-                    mixed={opacity === MIXED}
-                    suffix="%"
-                    min={0}
-                    max={100}
-                    step={1}
-                    onChange={(v) => setFade(v >= 100 ? null : fmt(clamp(v, 0, 100) / 100, 2), 'opacity')}
-                  />
-                  <input
-                    type="range"
-                    className="mvs-range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={numOr(opacity, 1)}
-                    aria-label="Opacity"
-                    onChange={(e) => setFade(Number(e.target.value) >= 1 ? null : e.target.value, 'opacity')}
-                  />
-                </>,
+                <NumberField
+                  value={Math.round(numOr(opacity, 1) * 100)}
+                  mixed={opacity === MIXED}
+                  suffix="%"
+                  min={0}
+                  max={100}
+                  step={1}
+                  onChange={(v) => setFade(v >= 100 ? null : fmt(clamp(v, 0, 100) / 100, 2), 'opacity')}
+                />,
+                targets,
+                <input
+                  type="range"
+                  className="mvs-range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={numOr(opacity, 1)}
+                  aria-label="Opacity"
+                  onChange={(e) => setFade(Number(e.target.value) >= 1 ? null : e.target.value, 'opacity')}
+                />,
               )}
             </Row>
             {hasSel && (
@@ -2563,13 +2569,13 @@ function IconsTab({ group }: { group: IconsGroup }) {
           <NumberField value={box.x} suffix="X" onChange={(v) => group.onPlace(Math.round(v), box.y)} />
           <NumberField value={box.y} suffix="Y" onChange={(v) => group.onPlace(box.x, Math.round(v))} />
         </Row>
-        {/* Like Figma's W and H for several frames: each icon gets this size. */}
+        {/* Like Figma's W and H for several frames: each gets this size, its drawing staying as it is. */}
         <Row label="Size">
-          <NumberField value={group.size.w} mixed={group.size.mixedW} suffix="W" min={1} max={1024} onChange={(v) => group.onResize(Math.round(v), null)} />
-          <NumberField value={group.size.h} mixed={group.size.mixedH} suffix="H" min={1} max={1024} onChange={(v) => group.onResize(null, Math.round(v))} />
+          <NumberField value={group.size.w} mixed={group.size.mixedW} suffix="W" min={1} max={6000} onChange={(v) => group.onResize(Math.round(v), null)} />
+          <NumberField value={group.size.h} mixed={group.size.mixedH} suffix="H" min={1} max={6000} onChange={(v) => group.onResize(null, Math.round(v))} />
         </Row>
         {!group.layers && (
-          <Row label="">
+          <Row label="Scale to">
             <Segmented
               value={!group.size.mixedW && !group.size.mixedH && group.size.w === group.size.h ? String(group.size.w) : ''}
               options={['16', '20', '24', '32', '48']}
@@ -3016,6 +3022,9 @@ export type ComponentTools = {
   /** The components inside it, each with its own variants and properties. */
   nested: NestedTools[];
   onNestedValue: (n: NestedTools, prop: string, value: string) => void;
+  /** The variable a property of one inside follows, like the instance's own. */
+  nestedVar: (n: NestedTools, prop: string) => string | null;
+  onNestedVar: (n: NestedTools, prop: string, id: string | null) => void;
   onWords: (id: number, text: string) => void;
   onSwapInside: (prop: string, key: string) => void;
   /** Where to read more about it (a web address). */
@@ -3674,7 +3683,14 @@ function ComponentProps({ tools }: { tools: ComponentTools }) {
                 <ComponentMark main={false} />
                 {n.set?.name ?? n.name}
               </p>
-              {n.set && <VariantRows set={n.set} current={n.key} onValue={(prop, v) => tools.onNestedValue(n, prop, v)} />}
+              {n.set && (
+                <VariantRows
+                  set={n.set}
+                  current={n.key}
+                  onValue={(prop, v) => tools.onNestedValue(n, prop, v)}
+                  slot={(prop, onOff, field) => follow('variant', tools.nestedVar(n, prop), onOff ? true : (n.set!.variants.find((v) => v.key === n.key)?.values[prop] ?? ''), prop, (id) => tools.onNestedVar(n, prop, id), field)}
+                />
+              )}
               {layerRows(n.props)}
             </div>
           ))}
@@ -5561,6 +5577,7 @@ function PaintLayer({
   const [tab, setTab] = useState<'custom' | 'libraries'>('custom');
   const [creating, setCreating] = useState<{ top: number; left?: number; right?: number } | null>(null);
   // (A style that follows a variable shows as the style, like Figma's.)
+  const libStyle = linked ? styles?.colours.find((s) => s.id === linked && s.lib) : undefined;
   const boundVar = vars?.bound && !linked ? vars.tools.model.vars.find((v) => v.id === vars.bound) : undefined;
   const [open, setOpen] = useState<{ top: number; left?: number; right?: number } | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -5770,6 +5787,7 @@ function PaintLayer({
             {meta && !boundVar && <em>{meta}</em>}
           </button>
         )}
+        {libStyle && <IconBtn label="Go to style definition" d={GOES} onClick={() => openDefinition(libStyle)} />}
         {linked && styles && <IconBtn label="Detach style" d={DETACH} onClick={() => styles.onDetach('colour', title === 'Stroke' ? 'stroke' : 'fill')} />}
         {boundVar && <IconBtn label="Detach variable" d={DETACH} onClick={() => vars!.tools.onDetach(vars!.paint, vars!.ids)} />}
         <button

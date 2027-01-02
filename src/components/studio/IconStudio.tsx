@@ -55,6 +55,7 @@ import {
   splitNode,
   translateNodes,
   iconSize,
+  resizeArtboardPx,
   setSize,
   setRootAttr,
 } from '@/lib/studio/edit';
@@ -109,7 +110,7 @@ import {
   removeVariables,
   VAR_ATTR,
 } from '@/lib/studio/variables';
-import { bindVariant, followVariants, propVars } from '@/lib/studio/variantVars';
+import { bindVariant, followVariants, nestedProp, propVars } from '@/lib/studio/variantVars';
 import { adoptVariables, copyVariables, type VarClip } from '@/lib/studio/variableTables';
 import { VarContext, VariablesManager, type VarTools } from './VariablesUI';
 import { distortShapes, knifeCut, makeCompound, pathfinder, type Pathfinder } from '@/lib/studio/pathfx';
@@ -153,7 +154,7 @@ import { asFill, bringPaint, letterPaintEdit } from '@/lib/studio/letterPaint';
 import { boardArt, groupBoard, strokedShapes, withBorder } from '@/lib/studio/boardPaint';
 import { forDesignApps } from '@/lib/studio/designSvg';
 import { asLetterColour, splitColour } from '@/lib/studio/letterColours';
-import { behind, OtherTiles, VideoFrame } from './FillCard';
+import { behind, OtherTiles, solidBehind, VideoFrame } from './FillCard';
 import { refreshPatterns, tileCopy } from '@/lib/studio/madeFill';
 import { loadedFont, onFontReady } from '@/lib/studio/fontNames';
 import type { AnyStyle, StyleKind, StyleTools } from './StylesUI';
@@ -389,19 +390,23 @@ import {
   type LayerOrder,
 } from '@/lib/studio/edit';
 import type { QuickTools } from './QuickActions';
-import { AppMenu, ContextMenu, ToolIcon, type Menu, type MenuItem } from './MenuBar';
+import { AppMenu, ContextMenu, ToolIcon, useMenuKeys, type Menu, type MenuItem } from './MenuBar';
 import { ArtboardPresets } from './ArtboardPresets';
 import { blankBoard, newBlank } from '@/lib/studio/artboardSizes';
 import { CopyButton } from './CopyButton';
 import { LayersPanel, layerNames, type LeftTab } from './LayersPanel';
 import { BatchRename } from './BatchRename';
 import { FindText } from './FindText';
-import { describe, drawnOf, newComponentKey, pushToMain, SYMBOL_ATTR } from '@/lib/studio/symbols';
+import { CheckDesigns } from './CheckDesigns';
+import { FRAME_FILL } from '@/lib/studio/svgDoc';
+import { fontNow } from '@/lib/studio/text';
+import { applyFixes, checkDesigns, scopeNames, type CheckAgainst, type CheckPick, type CheckScope, type CheckTarget } from '@/lib/studio/checkDesigns';
+import { DETACHED_ATTR, describe, drawnOf, newComponentKey, pushToMain, SYMBOL_ATTR } from '@/lib/studio/symbols';
 import { EXPOSE_ATTR, LINK_ATTR, ORDER_ATTR, PREFER_ATTR, SET_ATTR, SET_LOOK, SLOT_RULES } from '@/lib/studio/variantNotes';
 import {
   addToSlot,
   canSlot,
-  changesOn,
+  ownChanges,
   emptySlot,
   makeSlot,
   ownSlots,
@@ -678,6 +683,11 @@ const subscribePhone = (on: () => void) => {
 };
 const phoneNow = () => window.matchMedia(PHONE).matches;
 /** Redraws the layers linked to a colour or effect style as it changes from `old` to `style`. */
+/** Instances redrawn from their mains, then shown in their own variable modes again. */
+function redrawn(source: string, masters: Masters, vars: Variables): string {
+  const out = refreshSymbols(source, masters);
+  return out === source ? source : refreshVariables(out, vars);
+}
 function restyler(kind: 'colour' | 'effect', old: AnyStyle, style: AnyStyle): (src: string) => string {
   if (kind === 'effect') return (src) => restyleEffects(src, style as EffectStyle);
   const [was, now] = [old as ColourStyle, style as ColourStyle];
@@ -1110,6 +1120,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const [showPoints, setShowPoints] = useState(file.showPoints ?? true);
   const [fitSignal, setFitSignal] = useState(0);
   const [zoomSignal, setZoomSignal] = useState(0);
+  const [centreSignal, setCentreSignal] = useState(0);
   const zoomToPick = useCallback(() => setZoomSignal((n) => n + 1), []);
   const [toast, setToast] = useState<string | null>(null);
   const [counts, setCounts] = useState({ past: 0, future: 0 });
@@ -1383,7 +1394,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       let changed = false;
       const list = framesRef.current.map((f) => {
         if (f.id === activeRef.current || !f.source.includes('data-mvs-instance')) return f;
-        const out = refreshSymbols(f.source, masters);
+        const out = redrawn(f.source, masters, varsRef.current);
         if (out === f.source) return f;
         changed = true;
         return hugged({ ...f, source: out });
@@ -1589,6 +1600,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     [pushPast, snapshot, externalMasters, syncOtherInstances, followAlso, leaveEmpty, otherFreeNames, keepPictures, pageSources],
   );
 
+  useMenuKeys();
   const fixBoxesRef = useRef<(() => void) | null>(null);
   const addVariantRef = useRef<(() => void) | null>(null);
   const beginEdit = useCallback(() => {
@@ -2169,7 +2181,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const next = turnSet(spaceFrom.current, s, degrees, (src) => refreshBool(refreshLive(src)));
       const masters: Masters = new Map([...externalMasters(), ...next.flatMap((f) => [...mastersIn(f)])]);
       putSet(
-        next.map((f) => ({ ...f, source: refreshSymbols(f.source, masters) })),
+        next.map((f) => ({ ...f, source: redrawn(f.source, masters, varsRef.current) })),
         key,
         home,
       );
@@ -2249,7 +2261,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     },
     [picked, selection, activateFrame],
   );
-  /** Several icons picked: W / H set every one of them to that size (a missing value keeps each one's own). */
+  /**
+   * Several icons picked: W or H set every one of them to that size, the drawings staying as they are. Both at once (the
+   * usual icon sizes) scale the drawings, and so does either on a loose layer, which is its drawing.
+   */
   const resizeFrames = useCallback(
     (ids: string[], w: number | null, h: number | null) => {
       const list = syncedFrames();
@@ -2257,7 +2272,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const next = list.map((f) => {
         if (!ids.includes(f.id)) return f;
         const now = iconSize(f.source);
-        return { ...f, source: setSize(f.source, w ?? now.w, h ?? now.h) };
+        const size = f.free || (w !== null && h !== null) ? setSize : resizeArtboardPx;
+        return { ...f, source: size(f.source, w ?? now.w, h ?? now.h) };
       });
       framesRef.current = next;
       setFrames(next);
@@ -4234,7 +4250,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       // Instances redraw from their (restyled) main components too.
       const all = list.map((f) => fn(f.source));
       const masters: Masters = libraryMasters(libsRef.current, new Map(all.flatMap((src) => [...mastersOf(src)])));
-      const next = list.map((f, i) => ({ ...f, source: refreshSymbols(all[i], masters) }));
+      const next = list.map((f, i) => ({ ...f, source: redrawn(all[i], masters, varsRef.current) }));
       // Linked layers on the other pages too, like Figma's.
       const away = pagesRef.current.map((p) => {
         if (p.id === pageRef.current) return p;
@@ -4336,6 +4352,15 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const uses = ` ${GRID_STYLE_ATTR}="${id}"`;
       rewriteAll((src) => (src.includes(uses) ? withLayout(src, gridsFor(style, src)) : src), null, true);
     },
+    onSave: (id, grids, key) => {
+      const was = gridStyles.find((s) => s.id === id);
+      if (!was) return;
+      const style = { ...was, value: layoutValue(grids) };
+      keepGridStyles(gridStyles.map((s) => (s.id === id ? style : s)));
+      const uses = ` ${GRID_STYLE_ATTR}="${id}"`;
+      if (syncedFrames().some((f) => f.source.includes(uses)))
+        rewriteAll((src) => (src.includes(uses) ? withLayout(src, gridsFor(style, src)) : src), key && `grid-style:${id}:${key}`);
+    },
     onRename: (id, to) => keepGridStyles(gridStyles.map((s) => (s.id === id ? { ...s, name: to } : s))),
     onDetach: () => commit(setRootAttr(sourceRef.current, GRID_STYLE_ATTR, null)),
     // (Its artboards keep their grids, as plain ones.)
@@ -4352,7 +4377,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       let n = 1;
       while (gridStyles.some((s) => s.name === `Grid style ${n}`)) n++;
       const w = viewBoxOf(doc)[2];
-      keepGridStyles([...gridStyles, { id: `grid${Date.now().toString(36)}`, name: `Grid style ${n}`, value: layoutValue([defaultLayout('grid', w)]), w }]);
+      const id = `grid${Date.now().toString(36)}`;
+      keepGridStyles([...gridStyles, { id, name: `Grid style ${n}`, value: layoutValue([defaultLayout('grid', w)]), w }]);
+      return id;
     },
   };
 
@@ -4856,8 +4883,13 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   /** Figma's Select matching layers: the layers using a variable, here, else in the first artboard that has some. */
   const selectUses = useCallback(
     (id: string) => {
+      /** A whole group or component is picked by its shapes. */
+      const whole = (src: string) => {
+        const d = parseSvg(src);
+        return [...new Set(layersUsing(src, id).flatMap((n) => (d.nodes[n]?.tag === 'g' ? shapesWithin(d, d.nodes[n]) : [n])))];
+      };
       const list = syncedFrames();
-      const here = layersUsing(sourceRef.current, id);
+      const here = whole(sourceRef.current);
       if (here.length) {
         setVarsOpen(false);
         return setSelection({ ids: here, point: null });
@@ -4870,7 +4902,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const other = list.find((f) => layersUsing(f.source, id).length || onBoard(f.source));
       if (!other) return flash('No layers use this variable');
       setVarsOpen(false);
-      const at = layersUsing(nameLayers(other.source), id);
+      const at = whole(nameLayers(other.source));
       loadFrame(other, list, at.length ? { ids: at, point: null } : FRAME_SELECTION);
     },
     [syncedFrames, loadFrame, flash],
@@ -4896,6 +4928,43 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const g = d.nodes.filter((n) => attr(n, 'data-mvs-instance') !== undefined)[cameFrom.order];
     if (g) setSelection({ ids: shapesWithin(d, g), point: null });
   };
+  /** A main component by its key, wherever it is in this file: its page and artboard open with it picked. */
+  const showMain = useCallback(
+    async (key: string): Promise<boolean> => {
+      if (!mastersOf(sourceRef.current).has(key)) {
+        let frame = framesRef.current.find((f) => mastersIn(f).has(key));
+        if (!frame) {
+          const holder = () => pagesRef.current.find((p) => p.id !== pageRef.current && p.frames.some((f) => mastersIn(f).has(key)));
+          // (It may be on a page that's only in Drive so far.)
+          if (!holder() && !(await bring())) return false;
+          const page = holder();
+          if (!page) return false;
+          openPage(page.id);
+          frame = framesRef.current.find((f) => mastersIn(f).has(key));
+        }
+        if (frame) activateFrame(frame.id);
+      }
+      const d = parseSvg(sourceRef.current);
+      const main = d.nodes.find((n) => attr(n, 'data-mvs-symbol') === key);
+      if (main) setSelection({ ids: shapesWithin(d, main), point: null });
+      return !!main;
+    },
+    [activateFrame, openPage, bring],
+  );
+  // Opened by another file's Go to main component.
+  const showMainRef = useRef(showMain);
+  useEffect(() => {
+    showMainRef.current = showMain;
+  });
+  useEffect(() => {
+    const key = /^#main=([\w-]+)$/.exec(location.hash)?.[1];
+    if (!key) return;
+    const t = setTimeout(() => {
+      window.history.replaceState(window.history.state, '', location.pathname + location.search);
+      void showMainRef.current(key).then((found) => found && setZoomSignal((n) => n + 1));
+    }, 300);
+    return () => clearTimeout(t);
+  }, []);
   const goToMain = useCallback(async () => {
     const d = parseSvg(sourceRef.current);
     const inst = symbolOf(d, sel.ids);
@@ -4909,26 +4978,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       });
     const here = mainOf(d, sel.ids);
     if (here) return setSelection({ ids: shapesWithin(d, here), point: null });
-    const g = symbolOf(d, sel.ids);
-    const key = g ? attr(g, 'data-mvs-instance') : undefined;
-    const frame = key ? framesRef.current.find((f) => f.id !== activeRef.current && mastersIn(f).has(key)) : undefined;
-    if (!frame) {
-      const lib = key ? libsRef.current.find((l) => l.components.some((c) => c.key === key)) : undefined;
-      if (lib) return flash(`The main component is in “${lib.name}”`);
-      const holder = () => (key ? pagesRef.current.find((p) => p.id !== pageRef.current && p.frames.some((f) => mastersIn(f).has(key))) : undefined);
-      // (It may be on a page that's only in Drive so far.)
-      if (key && !holder() && !(await bring())) return;
-      const page = holder();
-      if (!page || !key) return flash('Main component not found');
-      // On another page: that page opens at it.
-      openPage(page.id);
-      const at = framesRef.current.find((f) => mastersIn(f).has(key));
-      if (at) activateFrame(at.id);
-    } else activateFrame(frame.id);
-    const d2 = parseSvg(sourceRef.current);
-    const main = d2.nodes.find((n) => attr(n, 'data-mvs-symbol') === key);
-    if (main) setSelection({ ids: shapesWithin(d2, main), point: null });
-  }, [sel, activateFrame, openPage, flash, bring]);
+    // A library's: its own file opens in a new tab, at the component, like Figma's.
+    const own = instKey && framesRef.current.concat(pagesRef.current.flatMap((p) => p.frames)).some((f) => mastersIn(f).has(instKey));
+    const lib = instKey && !own ? libsRef.current.find((l) => l.components.some((c) => c.key === instKey)) : undefined;
+    if (lib) return void window.open(`/studio/icon/${lib.id}#main=${instKey}`, '_blank', 'noopener');
+    if (!instKey || !(await showMain(instKey))) flash('Main component not found');
+  }, [sel, showMain, flash]);
   const resetInstanceSel = useCallback(
     () => sel.ids.length && commit(resetInstance(sourceRef.current, sel.ids, externalMasters())),
     [sel, commit, externalMasters],
@@ -4942,25 +4997,30 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     if (has(sourceRef.current)) {
       // (This instance has nothing of its own left: the main draws the same now.)
       const order = inst.nodes.filter((n) => attr(n, 'data-mvs-instance') !== undefined).indexOf(symbolOf(inst, sel.ids)!);
-      const next = pushToMain(sourceRef.current, mine.key, mine.inner, mine.fx);
+      // (The main shows what it took in its own theme, not the instance's.)
+      const next = refreshVariables(pushToMain(sourceRef.current, mine.key, mine.inner, mine.fx), varsRef.current);
       const d = parseSvg(next);
       const g = d.nodes.filter((n) => attr(n, 'data-mvs-instance') !== undefined)[order];
-      return commit(g ? resetInstance(next, shapesWithin(d, g), externalMasters()) : next);
+      if (!g) return commit(next);
+      commit(resetInstance(next, shapesWithin(d, g), externalMasters()));
+      const after = parseSvg(sourceRef.current);
+      const same = after.nodes.filter((n) => attr(n, 'data-mvs-instance') !== undefined)[order];
+      return setSelection({ ids: same ? shapesWithin(after, same) : [], point: null });
     }
     const list = syncedFrames();
     const home = list.find((f) => has(f.source));
     const here = list.find((f) => f.id === activeRef.current);
     if (!home && libsRef.current.some((l) => l.components.some((c) => c.key === mine.key))) return flash('The main component is in a library. Change it there');
     if (!home || !here) return flash('Main component not found');
-    const source = pushToMain(home.source, mine.key, mine.inner, mine.fx);
+    const source = refreshVariables(pushToMain(home.source, mine.key, mine.inner, mine.fx), varsRef.current);
     const masters = mastersOf(source);
     record();
     const next = list.map((f) =>
       f.id === home.id
         ? { ...f, source }
         : f.id === here.id
-          ? { ...f, source: resetInstance(f.source, sel.ids, masters) }
-          : { ...f, source: refreshSymbols(f.source, masters) },
+          ? { ...f, source: refreshVariables(resetInstance(f.source, sel.ids, masters), varsRef.current) }
+          : { ...f, source: redrawn(f.source, masters, varsRef.current) },
     );
     loadFrame(
       next.find((f) => f.id === here.id)!,
@@ -4968,6 +5028,146 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     );
   }, [sel, commit, externalMasters, syncedFrames, record, loadFrame, flash]);
   const [finding, setFinding] = useState(false);
+  /* Check designs: what it looks at, and the suggestion under the pointer, drawn on the canvas but never kept. */
+  const [checking, setChecking] = useState<{ scopes: CheckScope[]; where: string } | null>(null);
+  const [checkLook, setCheckLook] = useState<Map<string, string> | null>(null);
+  /** The picked layers (or artboards), else the whole page. */
+  const startCheck = useCallback(() => {
+    const list = syncedFrames();
+    const many = pickedRef.current;
+    const s = selectionRef.current;
+    const some = (ids: string[], where: string) => setChecking({ scopes: ids.map((id) => ({ frame: id, names: null })), where });
+    if (many.length) return some(many, many.length === 1 ? '1 picked' : `${many.length} picked`);
+    if (s.frame && !s.ids.length) return some([activeRef.current], nameRef.current);
+    if (!s.ids.length) return some(list.map((f) => f.id), 'This page'); // prettier-ignore
+    const d = parseSvg(sourceRef.current);
+    const whole = d.shapes.every((n) => s.ids.includes(n.id));
+    const free = list.find((f) => f.id === activeRef.current)?.free;
+    const n = pickedLayers(d, s.ids).length;
+    setChecking({ scopes: [{ frame: activeRef.current, names: whole && free ? null : scopeNames(d, s.ids) }], where: n === 1 ? '1 layer' : `${n} layers` });
+  }, [syncedFrames]);
+  // (Another page: what was checked isn't here any more.)
+  const checkPage = useRef(pageId);
+  useEffect(() => {
+    if (checkPage.current === pageId) return;
+    checkPage.current = pageId;
+    setChecking(null);
+    setCheckLook(null);
+  }, [pageId]);
+  const findChecks = useCallback(
+    (by: Pick<CheckAgainst, 'off' | 'contrast'>) => {
+      const theme = stageColour();
+      const page = pageBg && /^#[0-9a-f]{6}/i.test(pageBg) ? pageBg.slice(0, 7) : theme;
+      // (Each layer is asked about many times over: its box and each artboard's drawing are read once.)
+      const boxes = new Map<SvgDoc, Map<number, ReturnType<typeof selectionBounds>>>();
+      const box = (d: SvgDoc, id: number) => {
+        if (!boxes.has(d)) boxes.set(d, new Map());
+        const mine = boxes.get(d)!;
+        if (!mine.has(id)) mine.set(id, selectionBounds(d, [id]));
+        return mine.get(id)!;
+      };
+      const docs = new Map<string, SvgDoc>();
+      const docOf = (source: string) => {
+        if (!docs.has(source)) docs.set(source, parseSvg(source));
+        return docs.get(source)!;
+      };
+      /** The solid colour at a spot of the canvas, in the layers under a loose one. */
+      const under = (i: number, x: number, y: number): string | null => {
+        for (const f of allFrames
+          .slice(0, i)
+          .concat(allFrames.slice(i).filter((g) => !g.free))
+          .reverse()) {
+          const d = docOf(f.source);
+          const [vx, vy, vw] = viewBoxOf(d);
+          const s = iconSize(f.source);
+          const k = vw / s.w;
+          const [px, py] = [vx + (x - f.x) * k, vy + (y - f.y) * k];
+          const hit = [...d.shapes].reverse().find((n) => {
+            const fill = attr(n, 'fill');
+            const b = fill && /^(#[0-9a-f]{6}|url)/i.test(fill) && attr(n, 'fill-opacity') !== '0' && attr(n, 'visibility') !== 'hidden' ? box(d, n.id) : null;
+            return b && b[0] <= px && px <= b[2] && b[1] <= py && py <= b[3];
+          });
+          if (hit) return /^url/i.test(attr(hit, 'fill')!) ? null : attr(hit, 'fill')!.slice(0, 7);
+          const own = d.root && attr(d.root, FRAME_FILL);
+          if (own && /^#[0-9a-f]{6}/i.test(own) && x >= f.x && x <= f.x + s.w && y >= f.y && y <= f.y + s.h) return own.slice(0, 7);
+        }
+        return page;
+      };
+      return checkDesigns(allFrames, checking?.scopes ?? [], {
+        ...by,
+        model: variables,
+        colours: styles.colour,
+        texts: styles.text,
+        libs,
+        mains: new Set([...allFrames, ...pages.flatMap((p) => (p.id === pageId ? [] : p.frames))].flatMap((f) => [...mastersIn(f).keys()])),
+        backOf: (frame, d, id) => {
+          const i = allFrames.findIndex((f) => f.id === frame);
+          const f = allFrames[i];
+          const b = box(d, id);
+          if (!f || !b) return null;
+          const [vx, vy, vw] = viewBoxOf(d);
+          const k = iconSize(f.source).w / vw;
+          return solidBehind(d, id, (n) => box(d, n), f.free ? under(i, f.x + ((b[0] + b[2]) / 2 - vx) * k, f.y + ((b[1] + b[3]) / 2 - vy) * k) : page);
+        },
+        isFree: (frame) => !!allFrames.find((f) => f.id === frame)?.free,
+        sizeOf: (_frame, d, t) => (t.size * iconSize(d.source).w) / viewBoxOf(d)[2],
+      });
+    },
+    [allFrames, checking, variables, styles, libs, pages, pageId, pageBg],
+  );
+  /** The artboards these change, changed. Texts take their style with its font here already. */
+  const fixed = useCallback(
+    (picks: CheckPick[]) => {
+      const on = new Set(picks.flatMap((p) => p.targets.map((t) => t.frame)));
+      const putText = (source: string, id: number, style: TextStyle) => {
+        const t = textOf(parseSvg(source).nodes[id]);
+        const font = t && fontNow(style.font);
+        return t && font ? setAttrsOn(setText(source, id, font, withTextStyle(t, style)), [id], { [TEXT_STYLE_ATTR]: style.id, ...typeLinks(style) }) : source;
+      };
+      return new Map(
+        syncedFrames()
+          .filter((f) => on.has(f.id))
+          .map(
+            (f) => [f.id, applyFixes(f, picks, { model: varsRef.current, colours: stylesRef.current.colour, texts: stylesRef.current.text }, putText)] as const,
+          ),
+      );
+    },
+    [syncedFrames],
+  );
+  const applyChecks = useCallback(
+    async (picks: CheckPick[]) => {
+      setCheckLook(null);
+      try {
+        for (const id of new Set(picks.flatMap((p) => (p.fix.kind === 'text' ? [p.fix.id] : [])))) {
+          const s = stylesRef.current.text.find((x) => x.id === id);
+          if (s) await loadFont(s.font);
+        }
+      } catch (e) {
+        return flash(fontProblem(e));
+      }
+      const made = fixed(picks);
+      // (This page's come first, in order; then the other pages'.)
+      const ids = syncedFrames().map((f) => f.id);
+      rewriteAll((src) => {
+        const next = made.get(ids.shift() ?? '');
+        return next ? refreshVariables(refreshBool(refreshLive(next)), varsRef.current) : src;
+      }, null);
+      const n = picks.reduce((sum, p) => sum + p.targets.length, 0);
+      flash(`${n} ${n === 1 ? 'layer' : 'layers'} changed`);
+    },
+    [fixed, syncedFrames, rewriteAll, flash],
+  );
+  const showChecked = useCallback(
+    (targets: CheckTarget[]) => {
+      const frame = targets.some((t) => t.frame === activeRef.current) ? activeRef.current : targets[0].frame;
+      if (frame !== activeRef.current) activateFrame(frame);
+      const d = parseSvg(sourceRef.current);
+      const ids = targets.filter((t) => t.frame === frame).flatMap((t) => (d.nodes[t.id]?.tag === 'g' ? shapesWithin(d, d.nodes[t.id]) : [t.id]));
+      setSelection(ids.every((id) => id === d.root?.id) ? FRAME_SELECTION : { ids: ids.filter((id) => id !== d.root?.id), point: null });
+      setCentreSignal((n) => n + 1);
+    },
+    [activateFrame],
+  );
   /** Find and replace: the words change in every text given, on any artboard, in one undo step. */
   const replaceTexts = useCallback(
     async (found: FoundText[], rules: FindRules) => {
@@ -5052,7 +5252,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const masters: Masters = new Map(next.flatMap((f) => [...mastersIn(f)]));
       const drawn = followNames(
         list,
-        next.map((f) => ({ ...f, source: refreshSymbols(f.source, masters) })),
+        next.map((f) => ({ ...f, source: redrawn(f.source, masters, varsRef.current) })),
       );
       const active = drawn.find((f) => f.id === activeRef.current);
       if (!active) return;
@@ -5211,12 +5411,20 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const g = symbolOf(parseSvg(sourceRef.current), sel.ids);
       const from = g && attr(g, 'data-mvs-instance');
       // Another variant of the same set carries over less than another component does, like Figma's.
-      const variant = [...setsOf(syncedFrames().map((f) => f.source)).values()].some((s) => [from, key].every((k) => s.variants.some((v) => v.key === k)));
+      const elsewhere = pagesRef.current.flatMap((p) => (p.id === pageRef.current ? [] : p.frames));
+      const variant = [...setsOf([...syncedFrames(), ...elsewhere].map((f) => f.source)).values()].some((s) =>
+        [from, key].every((k) => s.variants.some((v) => v.key === k)),
+      );
       if (main && sel.ids.length) commit(swapInstance(sourceRef.current, sel.ids, key, main.name, externalMasters(), variant));
     },
     [sel, commit, externalMasters, syncedFrames],
   );
   const restoreMainSel = useCallback(() => sel.ids.length && applyResult(restoreMain(sourceRef.current, sel.ids)), [sel, applyResult]);
+  /** The other pages' drawings that hold component sets: an instance's set may be on any page. */
+  const otherSets = useMemo(
+    () => pages.flatMap((p) => (p.id === pageId ? [] : p.frames.flatMap((f) => (f.source.includes(`${SET_ATTR}="`) ? [f.source] : [])))),
+    [pages, pageId],
+  );
   /** Every main component in the file, for the Components list and Swap instance. */
   const fileComponents = useMemo(() => {
     const out: {
@@ -5230,7 +5438,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       frameName: string;
       set?: string;
     }[] = [];
-    const sets = setsOf(allFrames.filter((f) => mastersIn(f).size).map((f) => f.source));
+    const sets = setsOf([...allFrames.filter((f) => mastersIn(f).size).map((f) => f.source), ...otherSets]);
     const setFor = new Map([...sets.values()].flatMap((s) => s.variants.map((v) => [v.key, s.key] as const)));
     // One row per component (a file saved before keys were unique may repeat one: its first main counts).
     const seen = new Set<string>();
@@ -5247,7 +5455,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           for (const [key, m] of mastersIn(f)) {
             if (seen.has(key)) continue;
             seen.add(key);
-            out.push({ key, name: m.name, desc: m.desc, link: m.link, order: m.order, main: m, frameId: f.id, frameName: p.name });
+            out.push({ key, name: m.name, desc: m.desc, link: m.link, order: m.order, main: m, frameId: f.id, frameName: p.name, set: setFor.get(key) });
           }
     for (const l of libs)
       for (const c of l.components) {
@@ -5256,7 +5464,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         out.push({ key: c.key, name: c.name, desc: c.desc, frameId: '', frameName: l.name });
       }
     return out;
-  }, [allFrames, pages, pageId, libs]);
+  }, [allFrames, pages, pageId, libs, otherSets]);
   /** Puts an instance of a component in the open artboard, centred, like dragging one in from Figma's Assets. */
   const insertInstance = useCallback(
     (key: string) => {
@@ -7250,6 +7458,23 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
 
   /* -------------------------------------------------------- keyboard */
 
+  /** The field with something typed that isn't kept yet: ⌘Z is its own until Enter, then the canvas's again, like Figma's. */
+  const typedIn = useRef<EventTarget | null>(null);
+  useEffect(() => {
+    const typed = (e: Event) => (typedIn.current = e.target);
+    const kept = (e: Event) => {
+      if (e.type === 'focusin' || (e as KeyboardEvent).key === 'Enter') typedIn.current = null;
+    };
+    window.addEventListener('input', typed, true);
+    window.addEventListener('focusin', kept, true);
+    window.addEventListener('keydown', kept, true);
+    return () => {
+      window.removeEventListener('input', typed, true);
+      window.removeEventListener('focusin', kept, true);
+      window.removeEventListener('keydown', kept, true);
+    };
+  }, []);
+
   const pasteReplaceRef = useRef(pasteReplace);
   useEffect(() => {
     pasteReplaceRef.current = pasteReplace;
@@ -7268,7 +7493,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       }
       if (mod && k === 'z') {
         // The source box shares one undo history with the canvas.
-        if (typing && target?.tagName === 'INPUT') return;
+        if (typing && target?.tagName === 'INPUT' && (typedIn.current === target || !target.closest('.mvs-side'))) return;
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
@@ -7800,7 +8025,16 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       }
     }
   }
-  const compSets = selComp ? setsOf(allFrames.map((f) => (f.id === activeId ? source : f.source))) : null;
+  /** The picked instance's main, wherever it is: what its nested components are counted by. */
+  const nestFrom =
+    isInstance && compKey
+      ? (fileComponents.find((c) => c.key === compKey)?.main ?? libs.flatMap((l) => l.components).find((c) => c.key === compKey))
+      : undefined;
+  const nestMains = nestFrom && compKey ? new Map([[compKey, nestFrom]]) : undefined;
+  /** Where a property of a component inside the instance keeps its variable: on the instance, or on itself in its own slot. */
+  const nestedAt = (n: { id: number; index: number | null }, prop: string): [SvgNode, string] =>
+    n.index === null || !selComp ? [doc.nodes[n.id], prop] : [selComp, nestedProp(n.index, prop)];
+  const compSets = selComp ? setsOf([...allFrames.map((f) => (f.id === activeId ? source : f.source)), ...otherSets]) : null;
   const compSet = [...(compSets?.values() ?? [])].find((s) => s.variants.some((v) => v.key === compKey)) ?? null;
   /** The component set picked as one. */
   const wholeSet = (() => {
@@ -7986,7 +8220,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       : null;
   const combineItem: MenuItem[] = canCombine ? [{ label: 'Combine as variants', onSelect: combineSel }] : [];
   /** What the instance (or the layer picked in it) has of its own, each put back by itself, like Figma's Reset. */
-  const changes = isInstance ? changesOn(source, sel.ids) : [];
+  const changes = useMemo(
+    () => (isInstance ? ownChanges(source, sel.ids, variables, externalMasters()) : []),
+    [isInstance, source, sel.ids, variables, externalMasters],
+  );
   const resetOne = (k: string) => commit(resetChanges(sourceRef.current, sel.ids, k === 'all' ? null : (k as (typeof changes)[number]), externalMasters()));
   const resetItems: MenuItem[] = changes.length
     ? [
@@ -8463,6 +8700,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           onSelect: findLayer,
         },
         { label: 'Find and replace text', shortcut: `⌥${mod}F`, onSelect: () => setFinding(true) },
+        { label: 'Check designs', onSelect: startCheck },
         { label: 'Tidy SVG', onSelect: tidy },
         { label: 'Select all', shortcut: `${mod}A`, onSelect: selectAll },
         { label: 'Select inverse', shortcut: `⇧${mod}A`, onSelect: selectInverse, disabled: !hasSel },
@@ -9035,6 +9273,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         { label: 'Edit vector', shortcut: '↵', onSelect: enterVector, disabled: !hasSel },
         { label: 'Pixel fit', onSelect: fitPixels, disabled: !doc.shapes.length },
         { label: 'Simplify path', onSelect: () => void simplify(), disabled: !doc.shapes.length },
+        { label: 'Check designs', onSelect: startCheck },
         { kind: 'separator' },
         { label: allHidden ? 'Show' : 'Hide', shortcut: `⇧${mod}H`, onSelect: toggleHidden, disabled: !hasSel },
         { label: allLocked ? 'Unlock' : 'Lock', shortcut: `⇧${mod}L`, onSelect: toggleLock, disabled: !hasSel },
@@ -9072,6 +9311,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 { kind: 'separator' as const },
               ]
             : []),
+          { label: 'Check designs', onSelect: startCheck },
           { label: `Duplicate ${picked.length} ${loosePicked ? 'layers' : 'icons'}`, shortcut: `${mod}D`, onSelect: () => duplicateFrames(picked) },
           moveItem,
           { label: `Delete ${picked.length} ${loosePicked ? 'layers' : 'icons'}`, shortcut: '⌫', onSelect: () => deleteFrames(picked) },
@@ -9263,6 +9503,14 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   ];
 
   // Only a broken SVG gets a note on the canvas; the canvas itself shows what's selected.
+  const lookDoc = useMemo(() => {
+    const src = checkLook?.get(activeId);
+    return src ? parseSvg(src) : null;
+  }, [checkLook, activeId]);
+  const lookOthers = useMemo(
+    () => (checkLook ? otherFrames.map((f) => (checkLook.has(f.id) ? { ...f, source: checkLook.get(f.id)! } : f)) : otherFrames),
+    [checkLook, otherFrames],
+  );
   const splitGuide = splitHover && canSplit ? splitPreview(source, sel.ids[0], sel.point?.key) : null;
   const hint = doc.error ? (
     <span className="mvs-error">{doc.error}</span>
@@ -9374,6 +9622,40 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 }}
                 onReplace={(found, rules) => void replaceTexts(found, rules)}
                 onClose={() => setFinding(false)}
+              />
+            )}
+            {checking && (
+              <CheckDesigns
+                fileId={file.id}
+                where={checking.where}
+                libs={libs}
+                find={findChecks}
+                onShow={showChecked}
+                onHover={(targets) => {
+                  const t = targets?.find((x) => x.frame === activeId) ?? targets?.[0];
+                  const d = t && parseSvg(allFrames.find((f) => f.id === t.frame)?.source ?? '');
+                  if (!t || !d) return setLayerHover(null);
+                  const ids = targets!
+                    .filter((x) => x.frame === t.frame)
+                    .flatMap((x) => (d.nodes[x.id]?.tag === 'g' ? shapesWithin(d, d.nodes[x.id]) : [x.id]));
+                  setLayerHover({ frame: t.frame, ids: ids.includes(0) ? null : ids, open: t.frame === activeId });
+                }}
+                onPreview={(pick) => setCheckLook(pick && fixed([pick]))}
+                onApply={(picks) => void applyChecks(picks)}
+                onIgnore={(targets) => {
+                  const list = syncedFrames().map((f) => f.id);
+                  rewriteAll((src) => {
+                    const id = list.shift();
+                    const ids = targets.filter((t) => t.frame === id).map((t) => t.id);
+                    return ids.length ? setAttrsOn(src, ids, { [DETACHED_ATTR]: null }) : src;
+                  }, null);
+                }}
+                onReload={startCheck}
+                onClose={() => {
+                  setChecking(null);
+                  setCheckLook(null);
+                  setLayerHover(null);
+                }}
               />
             )}
             {versionsOpen && (
@@ -9829,11 +10111,11 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
               <Viewport
                 waiting={pageComing !== null}
                 onMenu={openMenuSoon}
-                doc={typingDoc}
+                doc={lookDoc ?? typingDoc}
                 name={name}
                 onRename={renameIcon}
                 frameAt={{ id: activeFrame.id, x: activeFrame.x, y: activeFrame.y }}
-                others={otherFrames}
+                others={lookOthers}
                 activeFree={!!activeFrame.free}
                 onDrawFree={drawFree}
                 onFreehandFree={freehandFree}
@@ -9895,6 +10177,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 penFrom={penFrom}
                 fitSignal={fitSignal}
                 zoomSignal={zoomSignal}
+                centreSignal={centreSignal}
                 invertZoom={prefs.invertZoom}
                 onGuides={(g) => commit(setRootAttr(sourceRef.current, GUIDES_ATTR, guidesValue(g)), 'guides')}
                 modes={<ModeSwitch kind={kind} mode={mode} onKind={changeKind} onMode={setMode} />}
@@ -10061,16 +10344,38 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                           onMakeProp: (k) => commit(makeProp(sourceRef.current, sel.ids, k)),
                           onRenameLayerProp: (k, from, to) => compKey && editSets((src) => renameProp(src, compKey, compSet?.key ?? null, k, from, to)),
                           onShow: (at, on) => commit(setShown(sourceRef.current, at, on)),
-                          nested: nestedOf(doc, selComp).map((n) => ({
+                          nested: nestedOf(doc, selComp, nestMains).map((n) => ({
                             ...n,
                             set: [...(compSets?.values() ?? [])].find((s) => s.variants.some((v) => v.key === n.key)) ?? null,
                           })),
+                          nestedVar: (n, prop) => {
+                            const [on, as] = nestedAt(n, prop);
+                            return propVars(on)[as] ?? null;
+                          },
+                          onNestedVar: (n, prop, id) => {
+                            const [on, as] = nestedAt(n, prop);
+                            commit(bindVariant(sourceRef.current, on.id, as, id));
+                          },
                           onNestedValue: (n, prop, v) => {
                             const to = n.set && variantFor(n.set, n.key, prop, v);
-                            if (to) commit(setSwap(sourceRef.current, sel.ids, n.index, to));
+                            if (!to) return;
+                            // (Picked by hand, it follows its variable no more.)
+                            const [on, as] = nestedAt(n, prop);
+                            if (propVars(on)[as]) {
+                              commit(bindVariant(sourceRef.current, on.id, as, null));
+                              joinStep.current = true;
+                            }
+                            if (n.index !== null) commit(setSwap(sourceRef.current, sel.ids, n.index, to, externalMasters()));
+                            else {
+                              // (One it put in its own slot is changed itself.)
+                              const d = parseSvg(sourceRef.current);
+                              const main = externalMasters().get(to) ?? mastersOf(sourceRef.current).get(to);
+                              if (main) commit(swapInstance(sourceRef.current, shapesWithin(d, d.nodes[n.id]), to, main.name, externalMasters(), true));
+                            }
+                            joinStep.current = false;
                           },
                           onWords: (id, text) => restyleText(id, { text }),
-                          onSwapInside: (prop, key) => commit(setSwap(sourceRef.current, sel.ids, prop, key)),
+                          onSwapInside: (prop, key) => commit(setSwap(sourceRef.current, sel.ids, prop, key, externalMasters())),
                           onGoToMain: goToMain,
                           onReset: resetInstanceSel,
                           onSwap: swapInstanceSel,

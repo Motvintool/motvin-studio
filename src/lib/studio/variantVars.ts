@@ -1,9 +1,9 @@
 import { applyEdits, attr, parseSvg, removeAttrEdit, setAttrEdit, type SvgNode } from './svgDoc';
 import { shapesWithin } from './edit';
-import { INSTANCE_ATTR, swapInstance, type Masters } from './symbols';
+import { INSTANCE_ATTR, refreshSymbols, swapInstance, type Masters } from './symbols';
 import { PROP_VARS } from './variantNotes';
-import { modesAt, resolveValue, type Variables } from './variables';
-import { setsOf, variantFor } from './variants';
+import { modesAt, refreshVariables, resolveValue, type Variables } from './variables';
+import { nestedOf, setsOf, setSwap, variantFor } from './variants';
 
 /** Variant properties that follow variables, like Figma's: a string names the value, a boolean turns On / Off. */
 
@@ -29,6 +29,10 @@ export function bindVariant(source: string, inst: number, prop: string, id: stri
   return edit ? applyEdits(source, [edit]) : source;
 }
 
+/** A property of a component inside the instance (its place there), as the instance keeps it. */
+export const nestedProp = (index: number, prop: string) => `@${index}/${prop}`;
+const NESTED = /^@(\d+)\/([\s\S]*)$/;
+
 const SWITCH = { true: /^(true|on|yes)$/i, false: /^(false|off|no)$/i };
 /** The one of a property's values that a variable's value means. */
 export const meant = (values: string[], is: string | number | boolean | null): string | undefined =>
@@ -45,6 +49,7 @@ export const meant = (values: string[], is: string | number | boolean | null): s
 /** Every instance that follows variables, showing the variant they say in its modes. A variable that's gone lets go. */
 export function followVariants(source: string, model: Variables, sources: string[], masters: Masters): string {
   if (!source.includes(`${PROP_VARS}="`)) return source;
+  const was = source;
   const sets = [...setsOf([source, ...sources]).values()];
   const all = (src: string) => parseSvg(src).nodes.filter((n) => attr(n, PROP_VARS) !== undefined);
   for (let k = 0; k < all(source).length; k++) {
@@ -57,6 +62,17 @@ export function followVariants(source: string, model: Variables, sources: string
         if (!all(source)[k] || !Object.keys(propVars(at())).length) break;
         continue;
       }
+      const inside = NESTED.exec(prop);
+      if (inside) {
+        const [at, name] = [Number(inside[1]), inside[2]];
+        const n = nestedOf(doc, g, masters).find((x) => x.index === at);
+        const of = n && sets.find((s) => s.variants.some((v) => v.key === n.key));
+        const now = of?.props.find((p) => p.name === name)?.values;
+        const want = now && meant(now, resolveValue(model, id, modesAt(doc, doc.nodes[n!.id])));
+        const other = want !== undefined && of ? variantFor(of, n!.key, name, want) : null;
+        if (other && other !== n!.key) source = refreshSymbols(setSwap(source, shapesWithin(doc, g), at, other, masters), masters);
+        continue;
+      }
       const key = attr(g, INSTANCE_ATTR);
       const set = sets.find((s) => s.variants.some((v) => v.key === key));
       const values = set?.props.find((p) => p.name === prop)?.values;
@@ -65,5 +81,6 @@ export function followVariants(source: string, model: Variables, sources: string
       if (to && to !== key) source = swapInstance(source, shapesWithin(doc, g), to, attr(g, 'data-name') ?? set!.name, masters, true);
     }
   }
-  return source;
+  // (A redrawn instance shows its main's colours until its own modes are read again.)
+  return source === was ? source : refreshVariables(source, model);
 }

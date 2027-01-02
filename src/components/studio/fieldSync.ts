@@ -8,13 +8,17 @@ import { useEffect, useRef } from 'react';
 export function useShownValue(shown: string) {
   const el = useRef<HTMLInputElement>(null);
   const steppedRef = useRef(false);
+  const was = useRef(shown);
   useEffect(() => {
     const i = el.current;
     if (!i) return;
-    if (document.activeElement !== i || steppedRef.current) {
+    const focused = document.activeElement === i;
+    // (Nothing typed in it since the last value: an undo shows in it too.)
+    if (!focused || steppedRef.current || i.value === was.current) {
       i.value = shown;
-      if (steppedRef.current) i.select();
+      if (focused) i.select();
     }
+    was.current = shown;
     steppedRef.current = false;
   }, [shown]);
   return { el, steppedRef };

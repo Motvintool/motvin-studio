@@ -1,7 +1,7 @@
-import { selectionBounds, shapesWithin, translateNodes, type EditResult } from './edit';
+import { pickedLayers, selectionBounds, shapesWithin, translateNodes, type EditResult } from './edit';
 import { spacingOf } from './spacing';
 import { applyEdits, attr, parseSvg, removeAttrEdit, setAttrEdit, viewBoxOf, type SvgDoc, type SvgNode, type TextEdit, insertEdit } from './svgDoc';
-import { INSTANCE_ATTR, instanceOf, nestedInstances, newComponentKey, SYMBOL_ATTR, symbolOf } from './symbols';
+import { INSTANCE_ATTR, instanceOf, mastersOf, nestedInstances, newComponentKey, SYMBOL_ATTR, symbolOf } from './symbols';
 import {
   EXPOSE_ATTR,
   ORDER_ATTR,
@@ -11,6 +11,8 @@ import {
   SET_LOOK,
   SET_NAME,
   SET_NOTES,
+  SLOT_ATTR,
+  SLOT_OWN,
   SWAPS_ATTR,
   VALUES_ATTR,
   VARIANT_ATTR,
@@ -332,8 +334,8 @@ export function addVariant(source: string, ids: number[], set: ComponentSet | nu
 /* ------------------------------------------------------- layer properties */
 
 export type LayerProp = { kind: PropKind; name: string; on?: boolean; text?: string; component?: string; at: number[]; prefer?: string[] };
-/** A component inside an instance, with its own properties, like Figma's exposed nested instances. `index`: its place in SWAPS_ATTR. */
-export type Nested = { id: number; index: number; name: string; key: string; props: LayerProp[] };
+/** A component inside an instance, with its own properties, like Figma's exposed nested instances. `index`: its place in SWAPS_ATTR (null: what the instance put in its own slot). */
+export type Nested = { id: number; index: number | null; name: string; key: string; props: LayerProp[] };
 
 /** Whether a layer is drawn by a component inside `g` (not by `g` itself). */
 function inNested(doc: SvgDoc, n: SvgNode, g: SvgNode): boolean {
@@ -366,12 +368,43 @@ export const noteMain = (source: string, keys: string[], name: string, value: st
 };
 export { ORDER_ATTR };
 
+/** Main components' drawings by key, from other artboards, pages and libraries. */
+type Inners = Map<string, { inner: string }>;
+
+/**
+ * For each component inside an instance, its place among the ones in its main, which is how a swap is kept. What the
+ * instance put in a slot itself is in no such place (null), and what its main has in that slot is passed over.
+ */
+function placesInMain(doc: SvgDoc, g: SvgNode, mains?: Inners): (number | null)[] {
+  const slotOf = (d: SvgDoc, n: SvgNode, top: number | null, name: string) => {
+    for (let p = n.parent; p !== null && p !== top; p = d.nodes[p].parent) if (attr(d.nodes[p], name) !== undefined) return d.nodes[p];
+    return null;
+  };
+  const list = nestedIn(doc, g);
+  const own = list.map((n) => slotOf(doc, n, g.id, SLOT_OWN) !== null);
+  const filled = new Set(
+    doc.nodes.filter((n) => n.start > g.start && n.end <= g.end && attr(n, SLOT_OWN) !== undefined && !inNested(doc, n, g)).map((n) => attr(n, SLOT_ATTR)),
+  );
+  const key = attr(g, INSTANCE_ATTR)!;
+  const main = filled.size ? (mastersOf(doc.source).get(key) ?? mains?.get(key)) : undefined;
+  const inMain = main ? parseSvg(`<svg>${main.inner}</svg>`) : null;
+  const left = inMain
+    ? nestedInstances(inMain).flatMap((n, i) => {
+        const slot = slotOf(inMain, n, null, SLOT_ATTR);
+        return slot && filled.has(attr(slot, SLOT_ATTR)) ? [] : [i];
+      })
+    : list.map((_, i) => i);
+  let k = 0;
+  return own.map((o) => (o ? null : (left[k++] ?? null)));
+}
+
 /** The components inside an instance (not the ones inside those). */
-export function nestedOf(doc: SvgDoc, g: SvgNode): Nested[] {
+export function nestedOf(doc: SvgDoc, g: SvgNode, mains?: Inners): Nested[] {
   if (attr(g, INSTANCE_ATTR) === undefined) return [];
+  const places = placesInMain(doc, g, mains);
   return (
     nestedIn(doc, g)
-      .map((n, index) => ({ n, index }))
+      .map((n, i) => ({ n, index: places[i] }))
       // One that's hidden, or kept out by its main, shows no properties, like Figma's.
       .filter(({ n }) => attr(n, EXPOSE_ATTR) !== 'off' && !shapesWithin(doc, n).every((id) => attr(doc.nodes[id], 'visibility') === 'hidden'))
       .map(({ n, index }) => ({
@@ -440,7 +473,9 @@ export function makeProp(source: string, ids: number[], kind: PropKind): string 
   if (!main) return source;
   const used = layerProps(doc, main).map((p) => p.name);
   const at = kind === 'swap' ? [instanceOf(doc, ids[0])!] : ids.map((id) => doc.nodes[id]);
-  const layer = cleanValue(attr(at[0], 'data-name') ?? '') || 'Layer';
+  // (A group picked whole gives its own name, not its first shape's.)
+  const units = pickedLayers(doc, ids);
+  const layer = cleanValue(attr(units.length === 1 ? units[0] : at[0], 'data-name') ?? '') || 'Layer';
   const base = kind === 'show' ? `Show ${layer}` : layer;
   const name = used.includes(base) ? freeName(base, used, 2) : base;
   return applyEdits(
@@ -478,21 +513,19 @@ export function setShown(source: string, at: number[], on: boolean): string {
 }
 
 /** Swaps a component inside an instance, by its property or its place there. (The next refresh draws it.) */
-export function setSwap(source: string, ids: number[], prop: string | number, key: string): string {
+export function setSwap(source: string, ids: number[], prop: string | number, key: string, mains?: Inners): string {
   const doc = parseSvg(source);
-  const inst = instanceOf(doc, ids[0]);
+  const inst = instanceOf(doc, ids[0], new Set(ids));
   if (!inst) return source;
-  const made = inst.children.map((c) => doc.nodes[c]).find((c) => attr(c, 'data-mvs-made') !== undefined);
-  if (!made) return source;
-  const inner = parseSvg(`<svg>${source.slice(made.openEnd, made.closeStart)}</svg>`);
   const now = new Map(
     (attr(inst, SWAPS_ATTR) ?? '')
       .split(';')
       .filter(Boolean)
       .map((p) => p.split(':') as [string, string]),
   );
-  nestedInstances(inner).forEach((n, i) => {
-    if (typeof prop === 'number' ? i === prop : attr(n, PROP_ATTR.swap) === prop) now.set(String(i), key);
+  const places = placesInMain(doc, inst, mains);
+  nestedIn(doc, inst).forEach((n, i) => {
+    if (places[i] !== null && (typeof prop === 'number' ? places[i] === prop : attr(n, PROP_ATTR.swap) === prop)) now.set(String(places[i]), key);
   });
   return applyEdits(source, [setAttrEdit(inst, SWAPS_ATTR, [...now].map(([i, k]) => `${i}:${k}`).join(';'))]);
 }

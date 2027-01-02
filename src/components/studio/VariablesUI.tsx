@@ -4,10 +4,10 @@ import { localOnly, localVariables } from '@/lib/studio/libraries';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ColourSwatch } from './ColourPicker';
-import { besidePanel, useDismiss } from './popover';
+import { besidePanel, useDismiss, readyToType } from './popover';
 import { ContextMenu, type MenuItem } from './MenuBar';
 import { SLIDERS } from './TypeSettings';
-import { clipItems, duplicateStyles, StyleCard, StyleForm, styleSwatch, type Editing, type StyleTools } from './StylesUI';
+import { clipItems, duplicateStyles, openDefinition, StyleCard, StyleForm, styleSwatch, type Editing, type StyleTools } from './StylesUI';
 import type { ColourStyle } from '@/lib/studio/styles';
 import {
   addCollection,
@@ -146,6 +146,8 @@ const Glyph = ({ d, size = 16 }: { d: string; size?: number }) => (
 );
 const PLUS = 'M12 5v14M5 12h14';
 const CLOSE = 'M6 6l12 12M18 6L6 18';
+/** The most a list of variables takes, so its card opens where all of it fits. */
+const LIST_TALL = 470;
 const SEARCH = 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4';
 const GRID =
   'M7.5 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM16.5 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM7.5 19a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM16.5 19a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z';
@@ -253,7 +255,18 @@ export function VarLibrary({
       {editing && styles && <StyleCard key={editing.style.id} editing={editing} tools={styles.tools} onClose={() => setEditing(null)} />}
       <label className="mvs-search mvs-var-search">
         <Glyph d={SEARCH} size={14} />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search variables" spellCheck={false} />
+        <input
+          ref={readyToType}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          // Enter takes the first one found, like Figma's.
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && q.trim()) e.currentTarget.closest('.mvs-var-lib')?.querySelector<HTMLElement>('.mvs-var-lib-item')?.click();
+          }}
+          placeholder="Search"
+          aria-label="Search variables"
+          spellCheck={false}
+        />
       </label>
       <div className="mvs-var-lib-bar">
         <Pick
@@ -296,7 +309,9 @@ export function VarLibrary({
                           x: e.clientX,
                           y: e.clientY,
                           items: [
-                            ...(s.lib ? [] : [{ label: 'Edit style', onSelect: () => setEditing({ kind: 'colour' as const, style: s, isNew: false, at }) }]),
+                            ...(s.lib
+                              ? [{ label: 'Go to style definition', onSelect: () => openDefinition(s) }]
+                              : [{ label: 'Edit style', onSelect: () => setEditing({ kind: 'colour' as const, style: s, isNew: false, at }) }]),
                             { label: 'Select layers with this style', onSelect: () => styles!.tools.onSelectUses('colour', s.id) },
                             ...(s.lib ? [] : [{ label: 'Duplicate style', onSelect: () => duplicateStyles(styles!.tools, 'colour', [s.id]) }]),
                             { kind: 'separator' as const },
@@ -2140,7 +2155,7 @@ export function VarPickButton({
   useDismiss(ref, () => setAt(null), !!at && !making);
   useEffect(() => {
     if (!openerRef) return;
-    openerRef.current = () => btn.current && setAt(besidePanel(btn.current));
+    openerRef.current = () => btn.current && setAt(besidePanel(btn.current, LIST_TALL));
     return () => {
       openerRef.current = null;
     };
@@ -2153,7 +2168,7 @@ export function VarPickButton({
   return (
     <>
       <span ref={btn} className={`mvs-var-pick${at ? ' is-open' : ''}`}>
-        <IconBtn label={label} d={icon} on={!!at} onClick={(e) => (at ? close() : setAt(besidePanel(e.currentTarget)))} />
+        <IconBtn label={label} d={icon} on={!!at} onClick={(e) => (at ? close() : setAt(besidePanel(e.currentTarget, LIST_TALL)))} />
       </span>
       {at && making && create && createPortal(create(at, close), document.querySelector('.mvs-app') ?? document.body)}
       {at &&
@@ -2169,7 +2184,9 @@ export function VarPickButton({
                     label="Create variable from this value"
                     d={PLUS}
                     onClick={() => {
-                      onPick(tools.onCreateValue(value, type, SCOPE_LABELS[scope as VarScope] ?? 'Variable'));
+                      // (A component's property gives it its own name.)
+                      const prop = /^Apply variable to (\p{Lu}.*)$/u.exec(label)?.[1];
+                      onPick(tools.onCreateValue(value, type, prop ?? SCOPE_LABELS[scope as VarScope] ?? 'Variable'));
                       setAt(null);
                     }}
                   />

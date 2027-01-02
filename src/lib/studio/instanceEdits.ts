@@ -11,8 +11,10 @@ import {
   slotsIn,
   SYMBOL_ATTR,
   symbolOf,
+  withoutInside,
   type Masters,
 } from './symbols';
+import { refreshVariables, type Variables } from './variables';
 import { SLOT_ATTR, SLOT_OWN, SWAPS_ATTR, SLOT_RULES } from './variantNotes';
 import { freeName } from './variants';
 
@@ -39,28 +41,51 @@ const kindOf = (name: string, n: SvgNode): ResetKind => {
   if (/^(fill|data-mvs-(fill|grad|tile|adjust|shader))/.test(name)) return 'fill';
   if (/^(stroke|marker|paint-order|data-mvs-(brush|ink|side|ends|stroke))/.test(name)) return 'stroke';
   if (/^(filter$|data-mvs-(live|fx|effect))/.test(name)) return 'effect';
-  if (name === 'opacity') return 'opacity';
+  if (/^(opacity|data-mvs-opacity-var)$/.test(name)) return 'opacity';
   if (name === 'style') return 'blend';
-  if (/^(visibility|display)$/.test(name)) return 'visible';
+  if (/^(visibility|display|data-mvs-visible-var)$/.test(name)) return 'visible';
   if (text) return 'text';
-  if (n.tag === 'rect' && /^(r[xy]|data-mvs-(radius|corners|smooth))$/.test(name)) return 'radius';
+  if (n.tag === 'rect' && /^(r[xy]|data-mvs-(radius|corners|smooth|rx-var|corner-.*))$/.test(name)) return 'radius';
   if (/^(d|[xy][12]?|c[xy]|r[xy]?|width|height|points|transform|data-mvs-(radius|corners|smooth|shape|size|rot|sides|ratio|arc))$/.test(name)) return 'size';
   return 'other';
 };
 
-/** What the picked layers of an instance have of their own. */
-export function changesOn(source: string, ids: number[]): ResetKind[] {
+/** What the picked layers of an instance have of their own. `plain`: the same file without those changes, whose values don't count. */
+export function changesOn(source: string, ids: number[], plain?: string): ResetKind[] {
   const doc = parseSvg(source);
+  const main = plain === undefined ? null : parseSvg(plain);
+  const own = (n: SvgNode, names: string[]) => {
+    const as = main?.nodes[n.id];
+    if (!as || as.tag !== n.tag) return names;
+    const left = names.filter((k) => attr(n, k) !== attr(as, k));
+    // (Words or a size a variable gives: where its letters end up comes with them.)
+    const given = attr(n, 'data-mvs-text') !== undefined && names.some((k) => !left.includes(k) && kindOf(k, n) === 'text');
+    return given ? left.filter((k) => !['d', 'data-mvs-frame', 'data-mvs-ink'].includes(k)) : left;
+  };
   const out = new Set<ResetKind>();
   for (const id of ids) {
     const n = doc.nodes[id];
     if (!instanceOf(doc, id)) continue;
-    for (const k of changedOn(n)) out.add(kindOf(k, n));
+    for (const k of own(n, changedOn(n))) out.add(kindOf(k, n));
   }
-  for (const n of changedGroups(doc, ids)) for (const k of changedOnGroup(doc, n)) out.add(kindOf(k, n));
+  for (const n of changedGroups(doc, ids)) for (const k of own(n, changedOnGroup(doc, n))) out.add(kindOf(k, n));
   const g = wholeInstance(doc, ids);
-  if (g && attr(g, SWAPS_ATTR)) out.add('swap');
+  if (g && (attr(g, SWAPS_ATTR) || withoutInside(source, g))) out.add('swap');
   return (Object.keys(RESET_LABEL) as ResetKind[]).filter((k) => out.has(k));
+}
+
+/** The same, without what only comes from variables: a card in Dark has no fill of its own, like Figma's. */
+export function ownChanges(source: string, ids: number[], model: Variables | null, external?: Masters): ResetKind[] {
+  const all = changesOn(source, ids);
+  if (!all.length || !source.includes('-var="')) return all;
+  return changesOn(
+    source,
+    ids,
+    refreshVariables(
+      putBack(source, ids, () => true, false, external),
+      model,
+    ),
+  );
 }
 
 /** The picked groups of an instance (itself too) with something its main doesn't have. */
@@ -85,23 +110,25 @@ function wholeInstance(doc: SvgDoc, ids: number[]): SvgNode | null {
 }
 
 /** Puts one kind of change (null: all of them) back to the main's, on the picked layers only. */
-export function resetChanges(source: string, ids: number[], kind: ResetKind | null, external?: Masters): string {
+export const resetChanges = (source: string, ids: number[], kind: ResetKind | null, external?: Masters): string =>
+  putBack(source, ids, (k) => kind === null || k === kind, kind === 'swap' || kind === null, external);
+
+function putBack(source: string, ids: number[], is: (k: ResetKind) => boolean, swapped: boolean, external?: Masters): string {
   const doc = parseSvg(source);
   const edits: TextEdit[] = [];
   for (const id of ids) {
     const n = doc.nodes[id];
     if (!instanceOf(doc, id)) continue;
-    const names = changedOn(n).filter((k) => kind === null || kindOf(k, n) === kind);
+    const names = changedOn(n).filter((k) => is(kindOf(k, n)));
     const note = names.length ? changedOn.settle(n, names) : null;
     if (note) edits.push(note);
   }
   for (const n of changedGroups(doc, ids)) {
-    const names = changedOnGroup(doc, n).filter((k) => kind === null || kindOf(k, n) === kind);
+    const names = changedOnGroup(doc, n).filter((k) => is(kindOf(k, n)));
     if (names.length) edits.push(changedOn.settle(n, names));
   }
-  const g = kind === 'swap' || kind === null ? wholeInstance(doc, ids) : null;
-  const swaps = g && removeAttrEdit(source, g, SWAPS_ATTR);
-  if (swaps) edits.push(swaps);
+  const g = swapped ? wholeInstance(doc, ids) : null;
+  for (const e of g ? [removeAttrEdit(source, g, SWAPS_ATTR), withoutInside(source, g)] : []) if (e) edits.push(e);
   return edits.length ? refreshSymbols(applyEdits(source, edits), external) : source;
 }
 

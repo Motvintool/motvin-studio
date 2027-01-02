@@ -47,3 +47,8 @@ export function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: ()
     };
   }, [ref, on]);
 }
+
+/** A list's search has the cursor as the list opens, like Figma's (a moment later: a box is unseen until it has its place). */
+export const readyToType = (el: HTMLInputElement | null) => void (el && setTimeout(() => el.focus({ preventScroll: true }), 0));
+/** The same for a new one's name, picked whole to be typed over. */
+export const readyToName = (el: HTMLInputElement | null) => void (el && setTimeout(() => (el.focus({ preventScroll: true }), el.select()), 0));

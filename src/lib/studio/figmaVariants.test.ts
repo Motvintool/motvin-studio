@@ -76,6 +76,22 @@ describe('component variants', () => {
     });
   });
 
+  it('a property made from a group takes the group’s name', () => {
+    const src = wrap(
+      '<rect data-name="Box" width="20" height="10" /><g data-name="Badge"><rect data-name="Pill" width="4" height="2" /><circle data-name="Dot" r="1" /></g>',
+    );
+    const m = makeSymbol(
+      src,
+      parseSvg(src).shapes.map((n) => n.id),
+    );
+    const out = parseSvg(makeProp(m.source, m.select!.slice(1), 'show'));
+    expect(
+      layerProps(
+        out,
+        out.nodes.find((n) => attr(n, 'data-mvs-symbol') !== undefined)!,
+      ).map((p) => p.name),
+    ).toEqual(['Show Badge']);
+  });
   it('a show property hides the layer in one instance only', () => {
     const two = wrap('<rect data-name="Box" width="20" height="10" /><circle data-name="Dot" cx="5" cy="5" r="2" />');
     const m = makeSymbol(

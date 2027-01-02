@@ -284,5 +284,8 @@ function convert(doc: SvgDoc, { node, style }: Found, font: Font, fontId: string
     if (v !== undefined) paint[k] = v;
   }
   if (!shiftOnly && keepAttr('path', 'transform', attr(node, 'transform')!)) paint.transform = attr(node, 'transform')!;
-  return textMarkup(font, t, at, paint);
+  // (Its layer name comes along.)
+  const name = attr(node, 'data-name');
+  const markup = textMarkup(font, t, at, paint);
+  return name && markup ? markup.replace(/^<[\w-]+/, (tag) => `${tag} data-name="${name.replace(/"/g, '&quot;')}"`) : markup;
 }

@@ -7,6 +7,9 @@ import { applyEdits, attr, FRAME_FILL, parseSvg, removeAttrEdit, setAttrEdit, ty
 import { lettersStyle, retext, setText, styleLetters, textFrame, textOf, type LogoText } from './text';
 import { CORNERS_ATTR, cornersOf } from './shapes';
 import { LIVE_ATTR, liveValue, parseLive } from './warp';
+import { DRAWN_STOPS, redrawGradients } from './logo';
+import { modePaints, plainPaints } from './modePaints';
+import { PROP_VARS } from './variantNotes';
 
 /**
  * Variables, like Figma's: kept with the file in collections, each collection with its modes (Light, Dark…). A
@@ -699,6 +702,7 @@ const fxColour = (list: ReturnType<typeof parseLive>, key: string) => {
  */
 export function unlinkChanged(before: string, after: string): string {
   if (before === after || !after.includes('-var="')) return after;
+  [before, after] = [plainPaints(before), plainPaints(after)];
   const a = parseSvg(before);
   const b = parseSvg(after);
   if (a.nodes.length !== b.nodes.length) return after;
@@ -740,6 +744,16 @@ export function unlinkChanged(before: string, after: string): string {
  * collection (or mode) that was deleted goes back to the default.
  */
 export function refreshVariables(source: string, model: Variables | null): string {
+  const out = redrawGradients(drawLinked(plainPaints(source), model));
+  if (!model) return out;
+  return redrawGradients(
+    modePaints(out, modesAt, (id, modes) => {
+      const colour = resolveVariable(model, id, modes);
+      return colour ? splitColour(colour) : null;
+    }),
+  );
+}
+function drawLinked(source: string, model: Variables | null): string {
   if (model && source.includes(MODES_ATTR)) {
     const doc = parseSvg(source);
     for (const n of [...doc.nodes].reverse())
@@ -1000,12 +1014,17 @@ function dedupe(edits: TextEdit[]): TextEdit[] {
   return edits.filter((e, i) => seen.get(`${e.start}:${e.end}`) === i);
 }
 
+/** The variables a component's properties follow (see variantVars). */
+const PROPS = new RegExp(`${PROP_VARS}="([^"]+)"`, 'g');
+const propIds = (note: string | undefined) => new Set((note ?? '').split(';').map((p) => p.slice(p.lastIndexOf(':') + 1)).filter(Boolean)); // prettier-ignore
+
 /** How many layers in these artboards use each variable (directly: shapes, gradient stops, effects). */
 export function variableUses(sources: string[]): Map<string, number> {
   const out = new Map<string, number>();
   const add = (id: string) => out.set(id, (out.get(id) ?? 0) + 1);
-  for (const src of sources) {
+  for (const src of sources.map(plainPaints)) {
     for (const m of src.matchAll(/data-mvs-(?!fx-)[a-z-]+-var="([^"]+)"/g)) add(m[1]);
+    for (const m of src.matchAll(PROPS)) for (const id of propIds(m[1])) add(id);
     for (const m of src.matchAll(/data-mvs-fx-var="([^"]+)"/g)) for (const id of new Set(Object.values(parseModes(m[1])))) add(id);
   }
   return out;
@@ -1013,18 +1032,23 @@ export function variableUses(sources: string[]): Map<string, number> {
 
 /** The layers using a variable, to pick (Figma's Select matching layers): shapes, those painted by a bound gradient, effect owners. */
 export function layersUsing(source: string, id: string): number[] {
-  const doc = parseSvg(source);
+  const doc = parseSvg(plainPaints(source));
   const out = new Set<number>();
   const made = (n: SvgNode) => {
     for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (attr(doc.nodes[p], 'data-mvs-made') !== undefined) return true;
     return false;
   };
   for (const n of doc.nodes) {
-    const linked = n.attrs.some((a) => LINK.test(a.name) && a.name !== FX_VAR_ATTR && a.value === id) || Object.values(fxAll(n)).includes(id);
+    const linked =
+      n.attrs.some((a) => LINK.test(a.name) && a.name !== FX_VAR_ATTR && a.value === id) ||
+      Object.values(fxAll(n)).includes(id) ||
+      propIds(attr(n, PROP_VARS)).has(id);
     if (!linked) continue;
     // (A gradient's stop, or one of several fills: the shapes painted with it.)
     if (n.tag === 'stop' || (n.parent !== null && doc.nodes[n.parent].tag === 'pattern')) {
-      const gid = n.parent !== null ? attr(doc.nodes[n.parent], 'id') : undefined;
+      const on = n.parent !== null ? doc.nodes[n.parent] : undefined;
+      // (An angular or diamond one keeps its stops inside it.)
+      const gid = on && attr(attr(on, DRAWN_STOPS) !== undefined && on.parent !== null ? doc.nodes[on.parent] : on, 'id');
       if (gid)
         for (const s of doc.nodes) if ([attr(s, 'fill'), attr(s, 'stroke')].some((v) => v?.replace(/\s/g, '') === `url(#${gid})`) && !made(s)) out.add(s.id);
     } else if (!made(n) && n !== doc.root) out.add(n.id);

@@ -1,3 +1,4 @@
+import { plainPaints } from './modePaints';
 import { convertToPath, type EditResult } from './edit';
 import { fmt, type Point } from './pathData';
 import { splitColour } from './letterColours';
@@ -211,6 +212,8 @@ export type Gradient = {
 export const GRADIENT_KINDS: Gradient['kind'][] = ['linear', 'radial', 'angular', 'diamond'];
 /** The attribute that marks a pattern as an angular or diamond gradient (with its stops and angle beside it). */
 export const DRAWN_GRADIENT = 'data-mvs-grad';
+/** On a gradient kept inside a drawn one: its stops as real ones, so those bound to variables follow them like any stop. */
+export const DRAWN_STOPS = 'data-mvs-grad-stops';
 
 export const DEFAULT_GRADIENT: Gradient = {
   kind: 'linear',
@@ -267,11 +270,52 @@ function gradientNode(doc: ReturnType<typeof parseSvg>, id: string): SvgNode | u
   return doc.nodes.find((n) => isGradient(n) && attr(n, 'id') === id);
 }
 
+/** The stops of a gradient element. */
+const stopsIn = (doc: ReturnType<typeof parseSvg>, g: SvgNode): GradientStop[] =>
+  g.children
+    .map((c) => doc.nodes[c])
+    .filter((c) => c.tag === 'stop')
+    .map((c) => {
+      const v = attr(c, 'data-mvs-stop-color-var');
+      const op = num01(attr(c, 'stop-opacity'), 1);
+      return { offset: num01(attr(c, 'offset'), 0), color: attr(c, 'stop-color') ?? '#000', ...(v ? { var: v } : {}), ...(op < 1 ? { opacity: op } : {}) };
+    });
+const linkedStops = (doc: ReturnType<typeof parseSvg>, g: SvgNode) => g.children.map((c) => doc.nodes[c]).find((c) => attr(c, DRAWN_STOPS) !== undefined);
+
 const num01 = (v: string | undefined, d: number) => {
   if (v === undefined) return d;
   const n = parseFloat(v);
   return Number.isFinite(n) ? (v.trim().endsWith('%') ? n / 100 : n) : d;
 };
+
+/** The stops a drawn gradient was drawn with. */
+const notedStops = (g: SvgNode): GradientStop[] =>
+  (attr(g, 'data-mvs-stops') ?? '')
+    .split(';')
+    .map((x) => x.split(' '))
+    .filter((p) => (p.length === 2 || p.length === 3) && /^#[0-9a-f]{3,8}$/i.test(p[1]))
+    .map(([o, c, op]) => ({ offset: num01(o, 0), color: c, ...(op !== undefined && Number(op) < 1 ? { opacity: num01(op, 1) } : {}) }));
+
+/** Draws the angular and diamond gradients again whose stops got other colours from their variables. */
+export function redrawGradients(source: string): string {
+  if (!source.includes(DRAWN_STOPS)) return source;
+  const doc = parseSvg(source);
+  const note = (stops: GradientStop[]) => stops.map((s) => `${fmt(s.offset, 3)} ${s.color.toLowerCase()} ${fmt(s.opacity ?? 1, 3)}`).join(';');
+  const edits = doc.nodes.flatMap((n) => {
+    const linked = n.tag === 'pattern' && linkedStops(doc, n);
+    const id = attr(n, 'id');
+    if (!linked || !id) return [];
+    const stops = stopsIn(doc, linked);
+    if (stops.some((s) => s.var) && note(stops) === note(notedStops(n))) return [];
+    const g = gradientOf(doc, asFill(`url(#${id})`));
+    if (!g) return [];
+    const text = gradientMarkup(id, g);
+    const has = parseSvg(`<svg>${text}</svg>`).nodes[1];
+    const more = n.attrs.filter((a) => attr(has, a.name) === undefined && a.name !== 'data-mvs-at').map((a) => ` ${a.name}="${a.value}"`).join(''); // prettier-ignore
+    return [replaceNodeEdit(n, text.replace('<pattern', `<pattern${more}`))];
+  });
+  return edits.length ? applyEdits(source, edits) : source;
+}
 
 /** The gradient a shape's fill (or stroke) uses, read back into simple settings; null for a plain colour. */
 export function gradientOf(doc: ReturnType<typeof parseSvg>, node: SvgNode | undefined, prop: 'fill' | 'stroke' = 'fill'): Gradient | null {
@@ -280,11 +324,8 @@ export function gradientOf(doc: ReturnType<typeof parseSvg>, node: SvgNode | und
   if (!g) return null;
   if (g.tag === 'pattern') {
     const kind = attr(g, DRAWN_GRADIENT) === 'diamond' ? 'diamond' : 'angular';
-    const stops = (attr(g, 'data-mvs-stops') ?? '')
-      .split(';')
-      .map((x) => x.split(' '))
-      .filter((p) => (p.length === 2 || p.length === 3) && /^#[0-9a-f]{3,8}$/i.test(p[1]))
-      .map(([o, c, op]) => ({ offset: num01(o, 0), color: c, ...(op !== undefined && Number(op) < 1 ? { opacity: num01(op, 1) } : {}) }));
+    const linked = linkedStops(doc, g);
+    const stops = linked ? stopsIn(doc, linked) : notedStops(g);
     const at = (attr(g, 'data-mvs-at') ?? '').split(' ').map(Number);
     return {
       kind,
@@ -293,14 +334,7 @@ export function gradientOf(doc: ReturnType<typeof parseSvg>, node: SvgNode | und
       ...(at.length === 6 && at.every(Number.isFinite) ? { at } : {}),
     };
   }
-  const stops = g.children
-    .map((c) => doc.nodes[c])
-    .filter((c) => c.tag === 'stop')
-    .map((c) => {
-      const v = attr(c, 'data-mvs-stop-color-var');
-      const op = num01(attr(c, 'stop-opacity'), 1);
-      return { offset: num01(attr(c, 'offset'), 0), color: attr(c, 'stop-color') ?? '#000', ...(v ? { var: v } : {}), ...(op < 1 ? { opacity: op } : {}) };
-    });
+  const stops = stopsIn(doc, g);
   if (g.tag === 'radialGradient') {
     // Handles placed by hand: a circle of 1 around 0,0, stretched and turned into place.
     const m = /^matrix\(([^)]+)\)$/.exec(attr(g, 'gradientTransform') ?? '')?.[1].split(/[\s,]+/).map(Number); // prettier-ignore
@@ -427,18 +461,22 @@ function drawnGradient(id: string, g: Gradient): string {
     }
   }
   // A pattern's parts take the look of where the pattern sits (an icon's thick stroke): no stroke of their own.
-  return `${open}<g stroke="none"${turn}>${body}</g></pattern>`;
+  const linked = g.stops.some((s) => s.var) ? `<linearGradient id="${id}-s" ${DRAWN_STOPS}="1">${stopsMarkup(g.stops)}</linearGradient>` : '';
+  return `${open}<g stroke="none"${turn}>${body}</g>${linked}</pattern>`;
 }
 
-function gradientMarkup(id: string, g: Gradient): string {
-  if (g.kind === 'angular' || g.kind === 'diamond') return drawnGradient(id, g);
-  // A stop bound to a colour variable keeps its link (the variable redraws it on every change).
-  const stops = g.stops
+/** (A stop bound to a colour variable keeps its link: the variable redraws it on every change.) */
+const stopsMarkup = (stops: GradientStop[]) =>
+  stops
     .map(
       (s) =>
         `<stop offset="${fmt(Math.min(1, Math.max(0, s.offset)), 3)}" stop-color="${s.color}"${(s.opacity ?? 1) < 1 ? ` stop-opacity="${fmt(s.opacity!, 3)}"` : ''}${s.var ? ` data-mvs-stop-color-var="${s.var}"` : ''} />`,
     )
     .join('');
+
+function gradientMarkup(id: string, g: Gradient): string {
+  if (g.kind === 'angular' || g.kind === 'diamond') return drawnGradient(id, g);
+  const stops = stopsMarkup(g.stops);
   if (g.kind === 'radial' && g.at) {
     const [x0, y0, x1, y1, x2, y2] = gradientHandles(g);
     const m = [x1 - x0, y1 - y0, x2 - x0, y2 - y0, x0, y0].map((v) => fmt(v, 4)).join(' ');
@@ -471,6 +509,8 @@ export function gradientAt(doc: ReturnType<typeof parseSvg>, paint: string | und
  * `null` puts a plain colour back (the first stop's).
  */
 export function setGradient(source: string, ids: number[], g: Gradient | null, prop: 'fill' | 'stroke' = 'fill'): string {
+  // (The one behind its copies per variable mode: that's the one to change.)
+  source = plainPaints(source);
   const doc = parseSvg(source);
   const nodes = pickedShapes(doc, ids);
   if (!nodes.length || !doc.root) return source;

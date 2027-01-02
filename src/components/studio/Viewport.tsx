@@ -212,6 +212,8 @@ type Props = {
   invertZoom?: boolean;
   /** Each change zooms to what's picked (a double-click on a layer's icon). */
   zoomSignal?: number;
+  /** Goes up to bring what's selected to the middle, as near as it is now (further away only when it wouldn't fit). */
+  centreSignal?: number;
   /** Ruler guides changed (dragged out of a ruler, moved, or dragged back to remove). */
   onGuides?: (next: Guides) => void;
   /** The Edit / Code / Assets switch, at the toolbar's right end like Figma's mode buttons. */
@@ -716,6 +718,7 @@ export function Viewport({
   fitSignal,
   invertZoom = false,
   zoomSignal = 0,
+  centreSignal = 0,
   onGuides,
   modes,
   zoomSlot,
@@ -1121,35 +1124,45 @@ export function Viewport({
   }, [zoomTo, size.w, size.h, invertZoom]);
 
   /** ⇧2, like Figma: zoom to what's selected (picked icons, shapes, or the icon), else fit everything. */
-  const zoomToSelection = useCallback(() => {
-    if (!size.w || !size.h) return;
-    // Boxes in view units (screen = pan + u × scale), the same space the edited icon is drawn in.
-    const toU = (x: number, y: number): [number, number] => [pad + ((x - frameAt.x) * vw) / iconPx, pad + ((y - frameAt.y) * vw) / iconPx];
-    let box: [number, number, number, number] | null = null;
-    if (picked.length) {
-      const rs = [{ id: frameAt.id, x: frameAt.x, y: frameAt.y, w: iconPx, h: iconPx * (vh / vw) }, ...others].filter((f) => picked.includes(f.id));
-      if (rs.length) {
-        const [x1, y1] = toU(Math.min(...rs.map((f) => f.x)), Math.min(...rs.map((f) => f.y)));
-        const [x2, y2] = toU(Math.max(...rs.map((f) => f.x + f.w)), Math.max(...rs.map((f) => f.y + f.h)));
-        box = [x1, y1, x2, y2];
-      }
-    } else if (selection.ids.length) {
-      const b = selectionBounds(doc, selection.ids);
-      if (b) box = [pad + b[0] - vx, pad + b[1] - vy, pad + b[2] - vx, pad + b[3] - vy];
-    } else if (selection.frame) box = [pad, pad, pad + vw, pad + vh];
-    if (!box) return fit();
-    const w = Math.max(box[2] - box[0], vw / 50);
-    const h = Math.max(box[3] - box[1], vh / 50);
-    const s1 = Math.min(Math.max(Math.min((size.w * 0.6) / w, (size.h * 0.6) / h), 0.05), 400);
-    setScale(s1);
-    setPan({ x: size.w / 2 - ((box[0] + box[2]) / 2) * s1, y: size.h / 2 - ((box[1] + box[3]) / 2) * s1 });
-  }, [size.w, size.h, pad, frameAt, vw, vh, iconPx, picked, others, selection, doc, vx, vy, fit]);
+  const zoomToSelection = useCallback(
+    (keep = false) => {
+      if (!size.w || !size.h) return;
+      // Boxes in view units (screen = pan + u × scale), the same space the edited icon is drawn in.
+      const toU = (x: number, y: number): [number, number] => [pad + ((x - frameAt.x) * vw) / iconPx, pad + ((y - frameAt.y) * vw) / iconPx];
+      let box: [number, number, number, number] | null = null;
+      if (picked.length) {
+        const rs = [{ id: frameAt.id, x: frameAt.x, y: frameAt.y, w: iconPx, h: iconPx * (vh / vw) }, ...others].filter((f) => picked.includes(f.id));
+        if (rs.length) {
+          const [x1, y1] = toU(Math.min(...rs.map((f) => f.x)), Math.min(...rs.map((f) => f.y)));
+          const [x2, y2] = toU(Math.max(...rs.map((f) => f.x + f.w)), Math.max(...rs.map((f) => f.y + f.h)));
+          box = [x1, y1, x2, y2];
+        }
+      } else if (selection.ids.length) {
+        const b = selectionBounds(doc, selection.ids);
+        if (b) box = [pad + b[0] - vx, pad + b[1] - vy, pad + b[2] - vx, pad + b[3] - vy];
+      } else if (selection.frame) box = [pad, pad, pad + vw, pad + vh];
+      if (!box) return fit();
+      const w = Math.max(box[2] - box[0], vw / 50);
+      const h = Math.max(box[3] - box[1], vh / 50);
+      const near = Math.min(Math.max(Math.min((size.w * 0.6) / w, (size.h * 0.6) / h), 0.05), 400);
+      const s1 = keep ? Math.min(view.current.k * (iconPx / vw), near) : near;
+      setScale(s1);
+      setPan({ x: size.w / 2 - ((box[0] + box[2]) / 2) * s1, y: size.h / 2 - ((box[1] + box[3]) / 2) * s1 });
+    },
+    [size.w, size.h, pad, frameAt, vw, vh, iconPx, picked, others, selection, doc, vx, vy, fit],
+  );
 
   useEffect(() => {
     if (seenZoom.current === zoomSignal) return;
     seenZoom.current = zoomSignal;
     zoomToSelection();
   }, [zoomSignal, zoomToSelection]);
+  const seenCentre = useRef(centreSignal);
+  useEffect(() => {
+    if (seenCentre.current === centreSignal) return;
+    seenCentre.current = centreSignal;
+    zoomToSelection(true);
+  }, [centreSignal, zoomToSelection]);
 
   // Hold Space to pan, like any design tool.
   useEffect(() => {

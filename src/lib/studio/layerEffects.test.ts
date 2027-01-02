@@ -40,3 +40,20 @@ describe('layer effects, like Figma', () => {
     expect(out).not.toContain('data-mvs');
   });
 });
+
+describe('a group with a shadow', () => {
+  it('keeps it to itself: a layer picked inside has none, and takes one of its own', () => {
+    const src = '<svg viewBox="0 0 24 24"><g><rect width="9" height="9"/><circle cx="15" cy="15" r="4"/></g></svg>';
+    const ids = parseSvg(src).shapes.map((n) => n.id);
+    const out = addLive(src, ids, { kind: 'soft', dx: 0, dy: 2, r: 4, color: '#000000', opacity: 0.3, under: false });
+    const d = parseSvg(out.source);
+    expect(liveGroupOf(d, out.select!)?.tag).toBe('g');
+    expect(liveGroupOf(d, [out.select![0]])).toBeNull();
+    const own = addLive(out.source, [out.select![0]], { kind: 'blur', r: 2 }).source;
+    expect(
+      parseSvg(own)
+        .nodes.filter((n) => attr(n, LIVE_ATTR))
+        .map((n) => n.tag),
+    ).toEqual(['g', 'rect']);
+  });
+});

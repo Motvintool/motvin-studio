@@ -472,6 +472,9 @@ function partValue(e: LiveEffect): string {
   }
 }
 
+/** Effects a filter draws over a layer as it is, like Figma's: its shapes stay plain layers. */
+export const FILTERED = new Set(['soft', 'inner', 'blur', 'backdrop', 'glass', 'glow', 'grain', 'texture']);
+
 /** The live group the picked shapes all sit in (a pick is a group's shapes), if any. */
 export function liveGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
   const picked = new Set(ids);
@@ -487,9 +490,9 @@ export function liveGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
       if (n?.tag !== 'g' || attr(n, LIVE_ATTR) === undefined) continue;
       // The artboard's own effects aren't its layers'.
       if (cur !== id && attr(n, HOLDER_ATTR) !== undefined) continue;
-      // A mask is the whole group's: a layer picked inside a masked drawing takes effects of its own.
+      // A mask, and a shadow, blur or glow, is the whole group's: a layer picked inside it has effects of its own.
       const list = parseLive(attr(n, LIVE_ATTR));
-      if (list.length && list.every(isMasking) && !shapesWithin(doc, n).every((i) => picked.has(i))) continue;
+      if (cur !== id && list.length && list.every((e) => isMasking(e) || FILTERED.has(e.kind)) && !shapesWithin(doc, n).every((i) => picked.has(i))) continue;
       found = n;
     }
     return found;

@@ -867,16 +867,22 @@ export function VideoFrame({ file, onUse, onClose }: { file: File; onUse: (pictu
 }
 
 /** The solid colour behind a shape's middle: the nearest filled shape under it, else the artboard's fill, else the page. */
-export function behind(doc: SvgDoc, id: number, boundsOf: (id: number) => readonly number[] | null, page: string): string {
+export const behind = (doc: SvgDoc, id: number, boundsOf: (id: number) => readonly number[] | null, page: string): string =>
+  under(doc, id, boundsOf, page, /^#[0-9a-f]{6}/i) ?? page;
+/** The same, or null where that is a gradient or picture: it has no one colour. */
+export const solidBehind = (doc: SvgDoc, id: number, boundsOf: (id: number) => readonly number[] | null, page: string | null) =>
+  under(doc, id, boundsOf, page, /^(#[0-9a-f]{6}|url)/i);
+function under(doc: SvgDoc, id: number, boundsOf: (id: number) => readonly number[] | null, page: string | null, paints: RegExp): string | null {
+  const solid = (v: string) => (v.startsWith('#') ? v.slice(0, 7) : null);
   const b = boundsOf(id);
   const me = doc.shapes.findIndex((n) => n.id === id);
   if (b)
     for (const n of doc.shapes.slice(0, Math.max(0, me)).reverse()) {
       const fill = attr(n, 'fill');
-      const under = fill && /^#[0-9a-f]{6}/i.test(fill) && attr(n, 'fill-opacity') !== '0' && attr(n, 'visibility') !== 'hidden' ? boundsOf(n.id) : null;
+      const at = fill && paints.test(fill) && attr(n, 'fill-opacity') !== '0' && attr(n, 'visibility') !== 'hidden' ? boundsOf(n.id) : null;
       const [x, y] = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
-      if (under && under[0] <= x && x <= under[2] && under[1] <= y && y <= under[3]) return fill!.slice(0, 7);
+      if (at && at[0] <= x && x <= at[2] && at[1] <= y && y <= at[3]) return solid(fill!);
     }
   const own = doc.root ? attr(doc.root, 'data-mvs-fill') : undefined;
-  return own && /^#[0-9a-f]{6}/i.test(own) ? own.slice(0, 7) : page;
+  return own && paints.test(own) ? solid(own) : page;
 }

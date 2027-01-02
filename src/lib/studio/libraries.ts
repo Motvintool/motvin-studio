@@ -63,10 +63,15 @@ export function localVariables(model: Variables): Variables {
 const asValue = (v: string | number | boolean | null): VarValue | null =>
   v === null ? null : typeof v === 'number' ? { number: v } : typeof v === 'boolean' ? { boolean: v } : { color: v };
 
+/** A name starting with _ or . (or in a folder that does) stays in its own file, like Figma's. */
+export const privateName = (name: string) => /(?:^|\/)\s*[._]/.test(name);
+
 /** What a file publishes: its own things only, whole on their own (a variable that follows one left out keeps its value). */
 export function makeLibrary(ref: LibRef, from: { styles: FileStyles; variables: Variables; brushes: OwnBrush[]; sources: string[] }): Library {
   const own = localVariables(from.variables);
-  const vars = own.vars.filter((v) => !v.hidden);
+  const kept = new Set(own.collections.filter((c) => privateName(c.name)).map((c) => c.id));
+  const vars = own.vars.filter((v) => !v.hidden && !kept.has(v.collection) && !privateName(v.name));
+  const shared = <T extends { name: string; hidden?: boolean; lib?: LibRef }>(list: T[]) => localOnly(list).filter((s) => !s.hidden && !privateName(s.name));
   const out = new Set(vars.map((v) => v.id));
   const used = new Set(vars.map((v) => v.collection));
   const components: LibComponent[] = [];
@@ -79,6 +84,7 @@ export function makeLibrary(ref: LibRef, from: { styles: FileStyles; variables: 
     for (const [key, m] of masters) {
       if (seen.has(key)) continue;
       seen.add(key);
+      if (privateName(m.name)) continue;
       const n = doc.nodes.find((x) => attr(x, 'data-mvs-symbol') === key);
       const box = n ? selectionBounds(doc, shapesWithin(doc, n)) : null;
       const variant = values.get(key);
@@ -96,7 +102,7 @@ export function makeLibrary(ref: LibRef, from: { styles: FileStyles; variables: 
   return {
     ...ref,
     at: Date.now(),
-    styles: { colour: localOnly(from.styles.colour), text: localOnly(from.styles.text), effect: localOnly(from.styles.effect) },
+    styles: { colour: shared(from.styles.colour), text: shared(from.styles.text), effect: shared(from.styles.effect) },
     variables: {
       collections: own.collections.filter((c) => used.has(c.id) || (c.parent && used.has(rootCollection(own, c.id)?.id ?? ''))),
       vars: vars.map((v) => ({

@@ -3,6 +3,7 @@ import { boardLayers, emptyBoard, fillLayers, hideBoard, isBoard, setFillLayers,
 import { fillWithImage, imageFillOf, updateImageFill, type ImageAdjust, type ImageChange, type ImageMode } from './imageFill';
 import { joinColour, relinkLetters } from './letterColours';
 import { asFill, letterPaintEdit } from './letterPaint';
+import { plainPaints } from './modePaints';
 import { gradientOf, letterGradient, setGradient, type Gradient } from './logo';
 import { applyEdits, attr, parseSvg, removeAttrEdit, setAttrEdit, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { DEFAULT_TEXT, textOf, type LogoText } from './text';
@@ -19,7 +20,7 @@ import {
   type TextProp,
   type Variables,
 } from './variables';
-import { LIVE_ATTR, liveGroupOf, liveValue, parseLive, refreshLive, addLive, type LiveEffect } from './warp';
+import { FILTERED, LIVE_ATTR, liveGroupOf, liveValue, parseLive, refreshLive, addLive, type LiveEffect } from './warp';
 
 /**
  * Styles, like Figma's: named brand colours and type settings kept with the file. A shape that uses a style is
@@ -50,6 +51,8 @@ export type ColourStyle = {
   id: string;
   name: string;
   description?: string;
+  /** Kept out of what the file publishes, like Figma's. */
+  hidden?: boolean;
   color: string;
   /** The colour variable its one colour follows. */
   var?: string;
@@ -82,7 +85,7 @@ export const TEXT_STYLE_KEYS = [
   'hangList',
 ] as const satisfies readonly (keyof LogoText)[];
 type TextStyleKey = (typeof TEXT_STYLE_KEYS)[number];
-export type TextStyle = { id: string; name: string; description?: string; lib?: { id: string; name: string } } & Pick<
+export type TextStyle = { id: string; name: string; description?: string; hidden?: boolean; lib?: { id: string; name: string } } & Pick<
   LogoText,
   'font' | 'size' | 'spacing' | 'leading'
 > &
@@ -108,13 +111,14 @@ export type EffectStyle = {
   id: string;
   name: string;
   description?: string;
+  hidden?: boolean;
   lib?: { id: string; name: string };
   effects: LiveEffect[];
   links?: Record<string, string>;
 };
 export const EFFECT_STYLE_ATTR = 'data-mvs-effect-style';
 /** The effects an effect style can hold (the ones drawn by a filter, like Figma's effects). */
-export const STYLE_EFFECT_KINDS = new Set(['soft', 'inner', 'blur', 'backdrop', 'glass', 'glow', 'grain', 'texture']);
+export const STYLE_EFFECT_KINDS = FILTERED;
 
 /** The picked layer's style-able effects (its shadows, blurs…), or none. */
 export function styleEffectsOf(doc: SvgDoc, ids: number[]): LiveEffect[] {
@@ -312,7 +316,11 @@ const sameFills = (a: StyleFill[] | null, b: StyleFill[]) =>
   a.every((l, i) => l.fill.toLowerCase() === b[i].fill.toLowerCase() && Math.abs(l.opacity - b[i].opacity) < 1e-3 && !!l.hidden === !!b[i].hidden);
 
 /** The styles with their variables' values (in the first modes), for their pictures in lists; links to ones that are gone dropped. */
-export function settleStyles<T extends { colour: ColourStyle[]; text: TextStyle[]; effect: EffectStyle[] }>(styles: T, model: Variables, modes?: Parameters<typeof resolveVariable>[2]): T {
+export function settleStyles<T extends { colour: ColourStyle[]; text: TextStyle[]; effect: EffectStyle[] }>(
+  styles: T,
+  model: Variables,
+  modes?: Parameters<typeof resolveVariable>[2],
+): T {
   const colourOf = (id?: string) => {
     const is = id ? resolveVariable(model, id, modes) : null;
     return is ? splitColour(is) : null;
@@ -440,7 +448,17 @@ export function textsWithStyle(doc: SvgDoc, styleId: string): number[] {
 export function withTextStyle(t: LogoText, s: TextStyle): LogoText {
   const kept = Object.fromEntries(TEXT_STYLE_KEYS.map((k) => [k, s[k]]));
   // (A style without a list leaves the text's own.)
-  return { ...t, ...kept, ...(s.list ? { list: s.list } : {}), font: s.font, size: s.size, spacing: s.spacing, leading: s.leading, slant: s.slant ?? 0, runs: undefined };
+  return {
+    ...t,
+    ...kept,
+    ...(s.list ? { list: s.list } : {}),
+    font: s.font,
+    size: s.size,
+    spacing: s.spacing,
+    leading: s.leading,
+    slant: s.slant ?? 0,
+    runs: undefined,
+  };
 }
 
 /** Every shape linked to a gradient style drawn in its (changed) gradient. */
@@ -507,6 +525,7 @@ const STYLE_LINK = /^data-mvs-(fill|stroke|text|effect)-style$/;
  */
 export function unlinkChangedStyles(before: string, after: string): string {
   if (before === after || !after.includes('-style="')) return after;
+  [before, after] = [plainPaints(before), plainPaints(after)];
   const a = parseSvg(before);
   const b = parseSvg(after);
   const linked = (doc: SvgDoc) => doc.nodes.filter((n) => n.attrs.some((x) => STYLE_LINK.test(x.name)));

@@ -2,8 +2,22 @@ import { duplicateNodes, pickedLayers, rotateNodes, selectionBounds, shapesWithi
 import { fmt } from './pathData';
 import { shapeBounds } from './shapes';
 import { loadedFont } from './fontNames';
+import { plainPaint, plainPaints } from './modePaints';
 import { relayTexts, textFrame, textLayerName } from './text';
-import { DESC_ATTR, LINK_ATTR, ORDER_ATTR, RELAY_ATTR, SET_ATTR, SET_NAME, SET_NOTES, SLOT_ATTR, SLOT_OWN, SWAPS_ATTR, TURN_ATTR } from './variantNotes';
+import {
+  DESC_ATTR,
+  LINK_ATTR,
+  ORDER_ATTR,
+  PROP_VARS,
+  RELAY_ATTR,
+  SET_ATTR,
+  SET_NAME,
+  SET_NOTES,
+  SLOT_ATTR,
+  SLOT_OWN,
+  SWAPS_ATTR,
+  TURN_ATTR,
+} from './variantNotes';
 import {
   HOLDER_ATTR,
   topLayerOf,
@@ -33,6 +47,8 @@ import { FX_ATTR, isLayerFx, LIVE_ATTR, MADE_ATTR, refreshLive } from './warp';
  */
 export const SYMBOL_ATTR = 'data-mvs-symbol';
 export const INSTANCE_ATTR = 'data-mvs-instance';
+/** On a group that was an instance once: its component's key. */
+export const DETACHED_ATTR = 'data-mvs-was';
 
 const topOf = topLayerOf;
 
@@ -190,13 +206,17 @@ export function detachSymbol(source: string, ids: number[], external?: Masters):
   const own = nestedNotes(source, doc, g, external);
   for (const name of [SYMBOL_ATTR, INSTANCE_ATTR, DRAWN_ATTR, DESC_ATTR, LINK_ATTR, TURN_ATTR, ...SET_NOTES]) {
     const a = g.attrs.find((x) => x.name === name);
-    if (a) edits.push({ start: a.start, end: a.end, text: '' });
+    // (Detached from a component: Check designs can say which.)
+    if (a) edits.push({ start: a.start, end: a.end, text: name === INSTANCE_ATTR ? `${DETACHED_ATTR}="${a.value}"` : '' });
   }
   for (const c of g.children) {
     const made = doc.nodes[c];
     if (attr(made, MADE_ATTR) !== 'symbol') continue;
     // Its drawing becomes the group's own layers, like Figma: no extra wrapper, plain layer names, no override notes.
     edits.push({ start: made.start, end: made.openEnd, text: '' }, { start: made.closeStart, end: made.end, text: '' });
+    // (Its theme stays on.)
+    const modes = [attr(g, 'data-mvs-modes'), attr(made, 'data-mvs-modes')].filter(Boolean).join(';');
+    if (modes && attr(made, 'data-mvs-modes')) edits.push(setAttrEdit(g, 'data-mvs-modes', modes));
     for (const d of shapesWithin(doc, made).concat(doc.nodes.filter((n) => n.tag === 'g' && n.start > made.start && n.end <= made.end).map((n) => n.id)))
       for (const a of doc.nodes[d].attrs)
         if (a.name === DRAWN_ATTR && own.has(d)) {
@@ -208,7 +228,7 @@ export function detachSymbol(source: string, ids: number[], external?: Masters):
 }
 
 /** An instance's transform, written as a plain translate when that's all it is. */
-const writeMatrix = (m: Matrix): string =>
+export const writeMatrix = (m: Matrix): string =>
   Math.abs(m[0] - 1) < 1e-9 && Math.abs(m[3] - 1) < 1e-9 && Math.abs(m[1]) < 1e-9 && Math.abs(m[2]) < 1e-9
     ? `translate(${fmt(m[4])} ${fmt(m[5])})`
     : `matrix(${m.map((v) => fmt(v, 5)).join(' ')})`;
@@ -457,7 +477,8 @@ export function mastersIn(frame: { source: string }): Masters {
   if (!m) mastersKept.set(frame, (m = mastersOf(frame.source)));
   return m;
 }
-export function mastersOf(source: string): Masters {
+export function mastersOf(raw: string): Masters {
+  const source = plainPaints(raw);
   const out: Masters = new Map();
   if (!source.includes(SYMBOL_ATTR)) return out;
   const doc = parseSvg(source);
@@ -608,7 +629,9 @@ export function fillSlots(inner: string, by: Map<string, string>, own?: boolean)
 export const DRAWN_ATTR = 'data-mvs-m';
 const SKIP = new Set(['data-name', DRAWN_ATTR, RELAY_ATTR]);
 
-const hash = (v: string) => {
+const hash = (raw: string) => {
+  // (A gradient drawn in the instance's own mode is still the main's, see modePaints.)
+  const v = plainPaint(raw);
   let h = 0x811c9dc5;
   for (let i = 0; i < v.length; i++) h = Math.imul(h ^ v.charCodeAt(i), 0x01000193);
   return (h >>> 0).toString(36);
@@ -787,7 +810,8 @@ export function hasOverrides(source: string, inst: SvgNode, masters: Masters): b
  * Redraws every instance from its main component, keeping its overrides. `external` holds main components from the
  * file's other artboards, so an instance can live in a different artboard from its main, like Figma.
  */
-export function refreshSymbols(raw: string, external?: Masters): string {
+export function refreshSymbols(source: string, external?: Masters): string {
+  const raw = plainPaints(source);
   const next = relayTexts(redraw(raw, external), loadedFont);
   // (What it drew with effects gets its filters.)
   return next === raw ? next : refreshLive(next);
@@ -823,6 +847,12 @@ const drawnInside = (doc: SvgDoc, n: SvgNode, slots = false) => {
 /** The instances a main holds (not the ones inside those), in order: what its swap properties can change. */
 export const nestedInstances = (doc: SvgDoc, slots = false) => doc.nodes.filter((n) => attr(n, INSTANCE_ATTR) !== undefined && !drawnInside(doc, n, slots));
 
+/** An instance's drawing, new: the variable modes set on it stay (like Figma's, a reset or a swap keeps its theme). */
+const madeGroup = (was: SvgNode, inner: string) => {
+  const modes = attr(was, 'data-mvs-modes');
+  return `<g ${MADE_ATTR}="symbol"${modes ? ` data-mvs-modes="${modes}"` : ''}>${inner}</g>`;
+};
+
 /** A main's drawing with some of its instances swapped for other components (`swaps`: "0:key;2:key"), each kept centred. */
 function withSwaps(inner: string, swaps: string | undefined, find: (key: string) => Masters extends Map<string, infer V> ? V | undefined : never): string {
   if (!swaps) return inner;
@@ -850,10 +880,12 @@ function withSwaps(inner: string, swaps: string | undefined, find: (key: string)
       const now = [m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5]];
       next = multiply([1, 0, 0, 1, (was[0] + was[2]) / 2 - now[0], (was[1] + was[3]) / 2 - now[1]], m);
     }
+    // (Its opacity, blend and effects come with it: a faded Disabled, a Hover with a shadow.)
+    edits.push(...followFx(text, g, main.fx ?? {}));
     edits.push(setAttrEdit(g, INSTANCE_ATTR, key), setAttrEdit(g, 'data-name', main.name), setAttrEdit(g, 'transform', writeMatrix(next)), {
       start: made.start,
       end: made.end,
-      text: `<g ${MADE_ATTR}="symbol">${drawn}</g>`,
+      text: madeGroup(made, drawn),
     });
   }
   return edits.length ? applyEdits(text, edits).slice(5, -6) : inner;
@@ -923,7 +955,7 @@ function refreshOnce(raw: string, external?: Masters): string {
     const close = source.lastIndexOf('</g>', made.end - 1);
     const current = close >= open ? source.slice(open, close) : null;
     const inner = drawInstance(withSwaps(main.inner, swaps, find), current);
-    if (current === null) edits.push(replaceNodeEdit(made, `<g ${MADE_ATTR}="symbol">${inner}</g>`));
+    if (current === null) edits.push(replaceNodeEdit(made, madeGroup(made, inner)));
     else if (current !== inner) {
       edits.push({ start: open, end: close, text: inner });
       redrawn = g.end;
@@ -951,7 +983,7 @@ function clearDrawn(source: string, insts: SvgNode[], doc: SvgDoc, extra: (g: Sv
   const edits: TextEdit[] = [];
   for (const g of insts) {
     const made = g.children.map((c) => doc.nodes[c]).find((c) => attr(c, MADE_ATTR) !== undefined);
-    if (made) edits.push(replaceNodeEdit(made, `<g ${MADE_ATTR}="symbol"></g>`));
+    if (made) edits.push(replaceNodeEdit(made, madeGroup(made, '')));
     edits.push(...extra(g));
   }
   return edits.length ? applyEdits(source, edits) : source;
@@ -969,13 +1001,22 @@ const pickedInstances = (doc: SvgDoc, ids: number[]) => {
   ];
 };
 
+/** An instance's variables for its own variant only (see variantVars' nestedProp: "@place/property", written safe). */
+export function withoutInside(source: string, g: SvgNode): TextEdit | null {
+  const was = attr(g, PROP_VARS);
+  if (!was?.includes('%40')) return null;
+  const own = was.split(';').filter((p) => !p.startsWith('%40')).join(';'); // prettier-ignore
+  return own ? setAttrEdit(g, PROP_VARS, own) : removeAttrEdit(source, g, PROP_VARS);
+}
+
 /** Reset instance, like Figma's: drops every override, so it looks like its main again. */
 export function resetInstance(source: string, ids: number[], external?: Masters): string {
   const doc = parseSvg(source);
   const picked = pickedInstances(doc, ids);
   const plain = applyEdits(
     source,
-    picked.map((g) => removeAttrEdit(source, g, SWAPS_ATTR)).filter((e): e is TextEdit => !!e),
+    // (With what its inside components followed, or that would put them straight back.)
+    picked.flatMap((g) => [removeAttrEdit(source, g, SWAPS_ATTR), withoutInside(source, g)]).filter((e): e is TextEdit => !!e),
   );
   const now = parseSvg(plain);
   return refreshSymbols(
