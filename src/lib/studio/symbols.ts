@@ -1,8 +1,10 @@
 import { duplicateNodes, pickedLayers, rotateNodes, selectionBounds, shapesWithin, translateNodes, type EditResult } from './edit';
 import { fmt } from './pathData';
 import { shapeBounds } from './shapes';
+import { textLayerName } from './text';
 import { DESC_ATTR, LINK_ATTR, ORDER_ATTR, SET_ATTR, SET_NAME, SET_NOTES, SLOT_ATTR, SLOT_OWN, SWAPS_ATTR, TURN_ATTR } from './variantNotes';
 import {
+  HOLDER_ATTR,
   topLayerOf,
   applyEdits,
   attr,
@@ -55,14 +57,34 @@ export function symbolOf(doc: SvgDoc, ids: number[]): SvgNode | null {
   return null;
 }
 
-/** Makes the picked shapes (their top groups) a symbol master. `taken`: names the file's other components have. */
+/**
+ * The layers Create component takes: the picked ones, like Figma (a group in a group by itself, not all of what it is
+ * in). From inside a component: that component, as its layers can't become mains there.
+ */
+function layersToMake(doc: SvgDoc, ids: number[]): SvgNode[] {
+  const picked = pickedLayers(doc, ids);
+  const held = picked.some((n) => {
+    for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if ([SYMBOL_ATTR, INSTANCE_ATTR].some((a) => attr(doc.nodes[p!], a) !== undefined)) return true;
+    return false;
+  });
+  // (Layers of different groups: what each is in, when that group gives it a transform or a look it would lose.)
+  const plain = (n: SvgNode) => {
+    for (let p = n.parent; p !== null && doc.nodes[p].parent !== null; p = doc.nodes[p].parent)
+      if (doc.nodes[p].attrs.some((a) => a.name !== 'data-name' && a.name !== HOLDER_ATTR && !(a.name === LIVE_ATTR && !a.value))) return false;
+    return true;
+  };
+  if (!held && (new Set(picked.map((n) => n.parent)).size <= 1 || picked.every(plain))) return picked;
+  return [...new Set(ids.map((id) => topOf(doc, id)?.id).filter((id): id is number => id !== undefined))].map((id) => doc.nodes[id]);
+}
+
+/** Makes the picked layers a symbol master. `taken`: names the file's other components have. */
 export function makeSymbol(source: string, ids: number[], taken: Iterable<string> = []): EditResult {
   const doc = parseSvg(source);
-  const nodes = [...new Set(ids.map((id) => topOf(doc, id)?.id).filter((id): id is number => id !== undefined))]
-    .map((id) => doc.nodes[id])
+  const nodes = layersToMake(doc, ids)
     .filter((n) => n && n.parent !== null)
     .sort((a, b) => a.start - b.start);
   if (!nodes.length) return { source, select: ids };
+  for (let p = nodes[0].parent; p !== null; p = doc.nodes[p].parent) if (attr(doc.nodes[p], SYMBOL_ATTR) !== undefined) return { source, select: ids };
   // A main can hold instances, like Figma's, but not another main.
   if (nodes.some((g) => doc.nodes.some((n) => n.start >= g.start && n.end <= g.end && attr(n, SYMBOL_ATTR) !== undefined))) return { source, select: ids };
   const names = new Set([...taken, ...doc.nodes.map((n) => attr(n, 'data-name')).filter(Boolean)]);
@@ -87,7 +109,8 @@ export function makeSymbol(source: string, ids: number[], taken: Iterable<string
   const group = `<g ${SYMBOL_ATTR}="${key}" data-name="Component ${k}">\n${inner}\n${indent}</g>`;
   const next = applyEdits(
     source,
-    nodes.map((n, i) => replaceNodeEdit(n, i === 0 ? group : '')),
+    // (Where the top one was, like Figma's.)
+    nodes.map((n, i) => replaceNodeEdit(n, i === nodes.length - 1 ? group : '')),
   ).replace(/\n\s*\n/g, '\n');
   const after = parseSvg(next);
   const g = after.nodes.find((n) => attr(n, SYMBOL_ATTR) === key);
@@ -124,7 +147,18 @@ export function duplicateOrInstance(source: string, ids: number[]): EditResult {
     const all = shapesWithin(doc, main);
     if (all.length === ids.length && all.every((id) => ids.includes(id))) return placeInstance(source, ids, 0, 0);
   }
-  return duplicateNodes(source, ids);
+  // A main inside what's copied (in a group) is an instance in the copy.
+  return duplicateNodes(source, ids, copyAsInstances);
+}
+
+/** A copy of something that holds main components, like Figma's: instances of them (a set's variants are copied as mains). */
+export function copyAsInstances(markup: string): string {
+  if (!markup.includes(SYMBOL_ATTR)) return markup;
+  const whole = markup.trimStart().startsWith('<svg');
+  const text = whole ? markup : `<svg>${markup}</svg>`;
+  const keys = parseSvg(text).nodes.flatMap((n) => (attr(n, SYMBOL_ATTR) !== undefined && attr(n, SET_ATTR) === undefined ? [attr(n, SYMBOL_ATTR)!] : []));
+  const out = pasteAsInstances(text, new Set(keys));
+  return whole ? out : out.slice(5, -6);
 }
 
 /**
@@ -332,7 +366,10 @@ export type Masters = Map<
 >;
 /** A layer's effects, the style they follow and the variables in them: changed on an instance, or followed, as one. */
 const FX_NOTES = [LIVE_ATTR, 'data-mvs-effect-style', 'data-mvs-fx-var'] as const;
-type FxNotes = Partial<Record<(typeof FX_NOTES)[number], string>>;
+/** What else of a component as a whole its instances follow, and what a group in one can have of its own, like Figma. */
+const ROOT_LOOK = ['opacity', 'style'] as const;
+const GROUP_LOOK = [...ROOT_LOOK, 'visibility', 'display'] as const;
+type FxNotes = Partial<Record<(typeof FX_NOTES)[number] | (typeof GROUP_LOOK)[number], string>>;
 /** What an effect draws with (its filter and that filter's id): made from the effect, never a change of its own. */
 const isFxPart = (n: SvgNode, name: string) => name === FX_ATTR || (name === 'filter' && attr(n, FX_ATTR) !== undefined);
 type Look = [name: string, value: string][];
@@ -431,7 +468,8 @@ export function mastersOf(source: string): Masters {
       const look = lookOf(doc, n);
       const desc = descriptionOf(n);
       const live = attr(n, LIVE_ATTR);
-      const fx = live && isLayerFx(live) ? fxOf(n) : undefined;
+      const whole = { ...(live && isLayerFx(live) ? fxOf(n) : {}), ...lookNotes(n, ROOT_LOOK) };
+      const fx = Object.keys(whole).length ? whole : undefined;
       const drawn = inner.includes('url(#') ? instanceMarkup(inner) : '';
       out.set(key, {
         inner,
@@ -480,10 +518,15 @@ function withoutFilters(inner: string): string {
 }
 
 const fxOf = (n: SvgNode): FxNotes => Object.fromEntries(FX_NOTES.flatMap((k) => (attr(n, k) === undefined ? [] : [[k, attr(n, k)!]])));
+const lookNotes = (n: SvgNode, keys: readonly (keyof FxNotes)[]): FxNotes =>
+  Object.fromEntries(keys.flatMap((k) => (attr(n, k) === undefined ? [] : [[k, attr(n, k)!]])));
+/** Whether a value a layer or group of an instance has is its own: not its main's now, nor the one it was drawn with. */
+const isOwn = (n: SvgNode, k: string, main: string | undefined, notes: Map<string, string>) =>
+  (attr(n, k) ?? '') !== (main ?? '') && hash(attr(n, k) ?? '') !== (notes.get(k) ?? hash(''));
 /** Whether a layer of an instance has effects of its own: not its main's now (`main`), nor those it was drawn with. */
 const ownFx = (n: SvgNode, main: FxNotes, notes: Map<string, string>) =>
   FX_NOTES.some((k) => (attr(n, k) ?? '') !== (main[k] ?? '')) && FX_NOTES.some((k) => hash(attr(n, k) ?? '') !== (notes.get(k) ?? hash('')));
-const fxNote = (main: FxNotes) => FX_NOTES.flatMap((k) => (main[k] === undefined ? [] : [`${k}:${hash(main[k])}`])).join(';');
+const fxNote = (main: FxNotes) => [...FX_NOTES, ...GROUP_LOOK].flatMap((k) => (main[k] === undefined ? [] : [`${k}:${hash(main[k])}`])).join(';');
 
 /** An instance's own effects, against those its main has as a whole: what it takes over, and the note of it. */
 function followFx(source: string, g: SvgNode, main: FxNotes): TextEdit[] {
@@ -494,18 +537,33 @@ function followFx(source: string, g: SvgNode, main: FxNotes): TextEdit[] {
       // (An empty list, not none: its filter is then taken off too.)
       edits.push(main[k] !== undefined || k === LIVE_ATTR ? setAttrEdit(g, k, main[k] ?? '') : removeAttrEdit(source, g, k));
     }
+  for (const k of ROOT_LOOK) {
+    if ((attr(g, k) ?? '') === (main[k] ?? '') || isOwn(g, k, main[k], readNotes(g))) continue;
+    edits.push(main[k] === undefined ? removeAttrEdit(source, g, k) : setAttrEdit(g, k, main[k]!));
+  }
   const note = fxNote(main);
   if (note !== (attr(g, DRAWN_ATTR) ?? '')) edits.push(note ? setAttrEdit(g, DRAWN_ATTR, note) : removeAttrEdit(source, g, DRAWN_ATTR));
   return edits.filter((e): e is TextEdit => !!e);
 }
-/** Whether an instance as a whole, or a group in it, has effects its main doesn't. */
-export const fxChanged = (g: SvgNode) => FX_NOTES.some((k) => hash(attr(g, k) ?? '') !== (readNotes(g).get(k) ?? hash('')));
-/** Takes those as the main's own, so the next refresh gives it the main's. */
-export const settleFx = (g: SvgNode): TextEdit => setAttrEdit(g, DRAWN_ATTR, fxNote(fxOf(g)));
+/** What an instance as a whole, or a group in it, has that its main doesn't (attribute names). */
+export function changedOnGroup(doc: SvgDoc, g: SvgNode): string[] {
+  const notes = readNotes(g);
+  const whole = attr(g, INSTANCE_ATTR) !== undefined && !drawnInside(doc, g);
+  const differs = (k: string) => hash(attr(g, k) ?? '') !== (notes.get(k) ?? hash(''));
+  return [...FX_NOTES, ...(whole ? ROOT_LOOK : GROUP_LOOK)].filter(differs).concat(!whole && renamed(g, notes) ? ['data-name' as never] : []);
+}
+/** A layer given a name of its own on the instance (not one its new words gave it: that stays the main's). */
+function renamed(n: SvgNode, notes: Map<string, string>): boolean {
+  const name = attr(n, 'data-name') ?? '';
+  if (!notes.has('data-name') || hash(name) === notes.get('data-name')) return false;
+  const words = nameOf(n, TEXT_ATTR);
+  if (words === undefined || hash(attr(n, TEXT_ATTR)!) === notes.get(TEXT_ATTR)) return true;
+  return nameOf(n) !== textLayerName(words.replace(/\\n/g, '\n'));
+}
 /** An instance's effects put back: the next refresh gives it its main's. */
-const dropFx = (source: string, g: SvgNode): TextEdit[] =>
-  [...FX_NOTES, DRAWN_ATTR].flatMap((k) => {
-    if (attr(g, k) === undefined) return [];
+const dropFx = (source: string, g: SvgNode, keep?: Set<string>): TextEdit[] =>
+  [...FX_NOTES, ...ROOT_LOOK, DRAWN_ATTR].flatMap((k) => {
+    if (attr(g, k) === undefined || keep?.has(k)) return [];
     const e = k === LIVE_ATTR ? setAttrEdit(g, k, '') : removeAttrEdit(source, g, k);
     return e ? [e] : [];
   });
@@ -564,6 +622,45 @@ const groupsIn = (doc: SvgDoc) => {
   return doc.nodes.filter((n) => n.tag === 'g' && !copied(n));
 };
 
+/** Of a layer that is another kind of shape now (a rectangle made a path), what still makes sense to keep. */
+const PAINT =
+  /^(?:fill|stroke|opacity|style$|visibility|display|marker|paint-order|data-mvs-(?:fill|grad|tile|adjust|shader|brush|ink|side|ends|stroke|live|fx|effect))/;
+
+/**
+ * Which of an instance's layers each of its main's is now, so its own changes stay on the right ones when the main
+ * gets, loses or reorders layers, like Figma: by the name it was drawn with, then by what it was drawn as.
+ */
+function pairUp(next: SvgNode[], old: SvgNode[]): (SvgNode | null)[] {
+  const named = next.map((n) => hash(attr(n, 'data-name') ?? ''));
+  const notes = new Map(old.map((o) => [o, readNotes(o)]));
+  const was = (o: SvgNode) => notes.get(o)!.get('data-name') ?? hash(attr(o, 'data-name') ?? '');
+  if (next.length === old.length && next.every((n, i) => n.tag === old[i].tag && named[i] === was(old[i]))) return old;
+  const out: (SvgNode | null)[] = next.map(() => null);
+  const left = new Set(old);
+  const alike = (n: SvgNode, o: SvgNode) => {
+    const then = notes.get(o)!;
+    const now = n.attrs.filter((a) => !SKIP.has(a.name));
+    return then.size > 0 && now.length === then.size - (then.has('data-name') ? 1 : 0) && now.every((a) => then.get(a.name) === hash(a.value));
+  };
+  const pass = (fits: (n: SvgNode, o: SvgNode, i: number) => boolean) =>
+    next.forEach((n, i) => {
+      if (out[i]) return;
+      for (const o of left)
+        if (fits(n, o, i)) {
+          out[i] = o;
+          left.delete(o);
+          return;
+        }
+    });
+  const name = (o: SvgNode, i: number) => was(o) === named[i];
+  pass((n, o, i) => n.tag === o.tag && name(o, i) && alike(n, o));
+  pass((n, o, i) => n.tag === o.tag && name(o, i));
+  pass((n, o, i) => name(o, i) && attr(n, 'data-name') !== 'copy');
+  pass((n, o) => n.tag === o.tag && alike(n, o));
+  if (next.length === old.length) pass((n, o, i) => n.tag === o.tag && o === old[i]);
+  return out;
+}
+
 /**
  * Draws an instance from its main, like Figma: a value changed on the instance (fill, stroke, text, a moved or
  * resized shape inside it, hidden) is an override and stays; everything else follows the main. Each drawn shape
@@ -588,9 +685,10 @@ function drawInstance(mainInner: string, current: string | null): string {
   const old = oldDoc ? leaves(oldDoc) : [];
   const text = `<svg>${fresh}</svg>`;
   const edits: TextEdit[] = [];
+  const pairs = pairUp(next, old);
   next.forEach((n, i) => {
     const mainVals = new Map(n.attrs.filter((a) => !SKIP.has(a.name)).map((a) => [a.name, a.value]));
-    const was = old.length === next.length && old[i]?.tag === n.tag ? old[i] : null;
+    const was = pairs[i];
     const notes = new Map(
       (was ? (attr(was, DRAWN_ATTR) ?? '') : '')
         .split(';')
@@ -602,7 +700,7 @@ function drawInstance(mainInner: string, current: string | null): string {
       const fx = ownFx(was, fxOf(n), notes);
       for (const k of names) {
         const own = attr(was, k);
-        if (isFxPart(was, k)) continue;
+        if (isFxPart(was, k) || (was.tag !== n.tag && !PAINT.test(k))) continue;
         if ((FX_NOTES as readonly string[]).includes(k) ? !fx : hash(own ?? '') === (notes.get(k) ?? hash(''))) continue;
         // An override: the instance's own value wins.
         if (own === undefined) {
@@ -612,14 +710,17 @@ function drawInstance(mainInner: string, current: string | null): string {
       }
     }
     const live = was && notes.size && ownFx(was, fxOf(n), notes) ? attr(was, LIVE_ATTR) : attr(n, LIVE_ATTR);
-    edits.push(setAttrEdit(n, DRAWN_ATTR, [...mainVals].map(([k, v]) => `${k}:${hash(v)}`).join(';')));
+    const name = attr(n, 'data-name') ?? '';
+    if (was && renamed(was, notes) && attr(was, 'data-name') !== undefined) edits.push(setAttrEdit(n, 'data-name', attr(was, 'data-name')!));
+    edits.push(setAttrEdit(n, DRAWN_ATTR, [...mainVals, ['data-name', name]].map(([k, v]) => `${k}:${hash(v)}`).join(';')));
     if (live && was) edits.push(...keepFilter(was, n));
   });
-  // Groups in it: only their effects can be the instance's own.
+  // Groups in it: their effects, opacity, blend, visibility and name can be the instance's own.
   const groups = groupsIn(nextDoc);
   const before = oldDoc ? groupsIn(oldDoc) : [];
+  const same = pairUp(groups, before);
   groups.forEach((n, i) => {
-    const was = before.length === groups.length ? before[i] : null;
+    const was = same[i];
     const main = fxOf(n);
     const own = was && ownFx(was, main, readNotes(was));
     if (own)
@@ -628,7 +729,16 @@ function drawInstance(mainInner: string, current: string | null): string {
         const e = v === undefined ? removeAttrEdit(text, n, k) : setAttrEdit(n, k, v);
         if (e) edits.push(e);
       }
-    const note = fxNote(main);
+    const notes = was ? readNotes(was) : null;
+    for (const k of was ? GROUP_LOOK : []) {
+      if (!isOwn(was!, k, attr(n, k), notes!)) continue;
+      const v = attr(was!, k);
+      const e = v === undefined ? removeAttrEdit(text, n, k) : setAttrEdit(n, k, v);
+      if (e) edits.push(e);
+    }
+    const name = attr(n, 'data-name');
+    if (was && name !== undefined && renamed(was, notes!)) edits.push(setAttrEdit(n, 'data-name', attr(was, 'data-name') ?? name));
+    const note = [fxNote({ ...main, ...lookNotes(n, GROUP_LOOK) }), name === undefined ? '' : `data-name:${hash(name)}`].filter(Boolean).join(';');
     if (note) edits.push(setAttrEdit(n, DRAWN_ATTR, note));
     if (was && attr(own ? was : n, LIVE_ATTR)) edits.push(...keepFilter(was, n));
   });
@@ -656,7 +766,8 @@ export function hasOverrides(source: string, inst: SvgNode, masters: Masters): b
   const open = source.indexOf('>', made.start) + 1;
   const close = source.lastIndexOf('</g>', made.end - 1);
   const current = close > open ? source.slice(open, close) : '';
-  if (ownFx(inst, main.fx ?? {}, readNotes(inst))) return true;
+  const whole = readNotes(inst);
+  if (ownFx(inst, main.fx ?? {}, whole) || ROOT_LOOK.some((k) => isOwn(inst, k, main.fx?.[k], whole))) return true;
   const plain = (s: string) => s.replace(/ data-mvs-fx="[^"]*"| filter="url\(#fx-[^"]*"/g, '');
   return plain(drawInstance(main.inner, current)) !== plain(drawInstance(main.inner, null));
 }
@@ -882,7 +993,12 @@ export function drawnOf(source: string, ids: number[], external?: Masters): { ke
     const e = note ? setAttrEdit(doc.nodes[id], DRAWN_ATTR, note) : removeAttrEdit(source, doc.nodes[id], DRAWN_ATTR);
     return e ? [{ ...e, start: e.start - open, end: e.end - open }] : [];
   });
-  return { key: attr(inst, INSTANCE_ATTR)!, inner: applyEdits(source.slice(open, close), edits), fx: fxOf(inst) };
+  for (const n of doc.nodes) {
+    if (n.tag !== 'g' || n.start <= made.start || n.end > made.end) continue;
+    const e = removeAttrEdit(source, n, DRAWN_ATTR);
+    if (e) edits.push({ ...e, start: e.start - open, end: e.end - open });
+  }
+  return { key: attr(inst, INSTANCE_ATTR)!, inner: applyEdits(source.slice(open, close), edits), fx: { ...fxOf(inst), ...lookNotes(inst, ROOT_LOOK) } };
 }
 
 /** Push changes to main component, like Figma's: the main draws as this instance does, and every instance follows. */
@@ -891,7 +1007,7 @@ export function pushToMain(source: string, key: string, inner: string, fx: FxNot
   const main = doc.nodes.find((n) => attr(n, SYMBOL_ATTR) === key);
   if (!main || main.selfClosing) return source;
   const open = source.indexOf('>', main.start) + 1;
-  const take = FX_NOTES.flatMap((k) => {
+  const take = [...FX_NOTES, ...ROOT_LOOK].flatMap((k) => {
     if ((attr(main, k) ?? '') === (fx[k] ?? '')) return [];
     const e = fx[k] !== undefined || k === LIVE_ATTR ? setAttrEdit(main, k, fx[k] ?? '') : removeAttrEdit(source, main, k);
     return e ? [e] : [];
@@ -993,8 +1109,10 @@ export function swapInstance(source: string, ids: number[], key: string, name: s
     clearDrawn(source, picked, doc, (g) => {
       const swaps = removeAttrEdit(source, g, SWAPS_ATTR);
       // (Effects it has of its own go along; its old main's don't.)
-      const mine = ownFx(g, {}, readNotes(g)) ? removeAttrEdit(source, g, DRAWN_ATTR) : null;
-      const fx = mine ? [mine] : readNotes(g).size ? dropFx(source, g) : [];
+      const notes = readNotes(g);
+      const own = ownFx(g, {}, notes);
+      const keep = new Set<string>([...(own ? FX_NOTES : []), ...ROOT_LOOK.filter((k) => isOwn(g, k, undefined, notes))]);
+      const fx = notes.size ? dropFx(source, g, keep) : [];
       return [setAttrEdit(g, INSTANCE_ATTR, key), setAttrEdit(g, 'data-name', name), ...(swaps ? [swaps] : []), ...fx];
     }),
     external,
@@ -1036,7 +1154,7 @@ export function restoreMain(source: string, ids: number[]): EditResult {
           .replace(/ data-name="copy"/g, '')
       : '';
   const t = attr(inst, 'transform');
-  const fx = FX_NOTES.map((k) => (attr(inst, k) ? ` ${k}="${attr(inst, k)}"` : '')).join('');
+  const fx = [...FX_NOTES, ...ROOT_LOOK].map((k) => (attr(inst, k) ? ` ${k}="${attr(inst, k)}"` : '')).join('');
   const main = `<g ${SYMBOL_ATTR}="${key}"${fx} data-name="${attr(inst, 'data-name') ?? 'Component'}"${t ? ` transform="${t}"` : ''}>${inner}</g>`;
   const next = applyEdits(source, [insertEdit(inst, 'after', main)]);
   const after = parseSvg(next);
@@ -1112,9 +1230,10 @@ export function deleteOrHide(doc: SvgDoc, ids: number[], layer?: number): { remo
 export function changedOn(n: SvgNode): string[] {
   const notes = readNotes(n);
   if (!notes.size) return [];
-  return [...new Set([...notes.keys(), ...n.attrs.map((a) => a.name)])].filter(
+  const own = [...new Set([...notes.keys(), ...n.attrs.map((a) => a.name)])].filter(
     (k) => !SKIP.has(k) && !isFxPart(n, k) && hash(attr(n, k) ?? '') !== (notes.get(k) ?? hash('')),
   );
+  return renamed(n, notes) ? [...own, 'data-name'] : own;
 }
 const readNotes = (n: SvgNode) =>
   new Map(

@@ -149,7 +149,17 @@ import { refreshPatterns, tileCopy } from '@/lib/studio/madeFill';
 import { onFontReady } from '@/lib/studio/fontNames';
 import type { AnyStyle, StyleKind, StyleTools } from './StylesUI';
 import { pasteAsInstances, rekeyMains, resetInstance, restoreMain, swapInstance, mastersIn, mastersOf, type Masters } from '@/lib/studio/symbols';
-import { deleteOrHide, detachSymbol, duplicateOrInstance, mainOf, makeSymbol, placeInstance, refreshSymbols, symbolOf } from '@/lib/studio/symbols';
+import {
+  copyAsInstances,
+  deleteOrHide,
+  detachSymbol,
+  duplicateOrInstance,
+  mainOf,
+  makeSymbol,
+  placeInstance,
+  refreshSymbols,
+  symbolOf,
+} from '@/lib/studio/symbols';
 import { GUIDES_ATTR, guidesValue } from '@/lib/studio/guides';
 import { blendSteps, fillOf, halftone, offsetRings, sunburst } from '@/lib/studio/effects';
 import { addArrowheads, setStrokeSide, blendOf, brushAlong, meshFill, patternFill, recolour, setBlend, type BlendMode } from '@/lib/studio/paint';
@@ -2275,8 +2285,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       let copies = chosen.map((f) => {
         const name = isAutoName(f.name) ? nextIconName(names) : f.name;
         names.push(name);
-        // A component's copy is an instance, like Figma's; an artboard's main components become new ones.
-        const source = f.free && !setPickRef.current ? asInstances(f.source) : rekeyMains(f.source, sources);
+        // A component's copy is an instance, like Figma's, and so is one in a copied artboard; a set's variants become new mains.
+        const source = f.free && !setPickRef.current ? asInstances(f.source) : rekeyMains(copyAsInstances(f.source), sources);
         sources.push(source);
         return { ...f, id: newFrameId(), name, source, x: f.x - left + right + gap };
       });
@@ -2343,8 +2353,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         .map((f) => {
           const name = isAutoName(f.name) ? nextIconName(names) : f.name;
           names.push(name);
-          // ⌥-dragging a component leaves an instance of it, like Figma's; a whole set or an artboard is copied as it is.
-          const source = f.free && !whole ? asInstances(f.source) : rekeyMains(f.source, sources);
+          // ⌥-dragging a component leaves an instance of it, like Figma's, in an artboard too; a whole set is copied as it is.
+          const source = f.free && !whole ? asInstances(f.source) : rekeyMains(copyAsInstances(f.source), sources);
           sources.push(source);
           return { ...f, id: newFrameId(), name, source };
         });
@@ -2382,7 +2392,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         name: nextName,
         source: copy
           ? rekeyMains(
-              current.source,
+              copyAsInstances(current.source),
               list.map((f) => f.source),
             )
           : newBlank(),
@@ -4107,8 +4117,11 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   // Components, like Figma's: ⌥⌘K makes the selection a main component, ⌥⌘B detaches an instance.
   const createComponent = useCallback(() => {
     const make = (src: string, ids: number[]) => makeSymbol(src, ids, componentNames());
-    if (!onPickedLayers(make) && sel.ids.length) applyResult(make(sourceRef.current, sel.ids));
-  }, [sel, applyResult, onPickedLayers, componentNames]);
+    if (onPickedLayers(make) || !sel.ids.length) return;
+    const made = make(sourceRef.current, sel.ids);
+    if (made.source === sourceRef.current) return flash('A component can’t hold another main. Use an instance of it instead.');
+    applyResult(made);
+  }, [sel, applyResult, onPickedLayers, componentNames, flash]);
   /** Figma's Create multiple components: one from each picked layer. */
   const createComponents = useCallback(() => {
     const taken = componentNames();
@@ -4124,7 +4137,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         return { ...f, source };
       });
       record();
-      const open = list.find((f) => f.id === activeRef.current) ?? list[0];
+      // The open layer stays open only when it's one of them: another would join the pick.
+      const open = list.find((f) => f.id === activeRef.current && picked.includes(f.id)) ?? list.find((f) => picked.includes(f.id)) ?? list[0];
       loadFrame(open, list);
       return setPicked(picked);
     }
@@ -5024,7 +5038,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     });
     const had = new Set(list.flatMap((f) => [...mastersIn(f).keys()]));
     const mains = [...new Map(next.flatMap((f) => [...mastersIn(f)]))].filter(([key]) => !had.has(key) || pickedMains.some((m) => m.key === key));
-    const active = next.find((f) => f.id === activeRef.current);
+    const open = next.find((f) => f.id === activeRef.current);
+    const active = picked.length > 1 && !(open && picked.includes(open.id)) ? next.find((f) => picked.includes(f.id)) : open;
     if (mains.length < 2 || pickedMains.some((m) => m.set) || !active) return flash('Pick two or more layers that aren’t in a set');
     // Each variant goes by its layer's name (Rectangle 6), like Figma's; the set is the next Component.
     const layerIn = new Map(

@@ -4,11 +4,10 @@ import {
   changedOn,
   drawnFresh,
   fillSlots,
-  fxChanged,
+  changedOnGroup,
   INSTANCE_ATTR,
   instanceOf,
   refreshSymbols,
-  settleFx,
   slotsIn,
   SYMBOL_ATTR,
   symbolOf,
@@ -18,26 +17,33 @@ import { SLOT_ATTR, SLOT_OWN, SWAPS_ATTR } from './variantNotes';
 import { freeName } from './variants';
 
 /** What can be put back on an instance one by one, like Figma's Reset menu. */
-export type ResetKind = 'fill' | 'stroke' | 'effect' | 'text' | 'opacity' | 'visible' | 'size' | 'swap' | 'other';
+export type ResetKind = 'fill' | 'stroke' | 'effect' | 'text' | 'opacity' | 'blend' | 'visible' | 'radius' | 'size' | 'name' | 'swap' | 'other';
 export const RESET_LABEL: Record<ResetKind, string> = {
   fill: 'Reset fill',
   stroke: 'Reset stroke',
   effect: 'Reset effects',
   text: 'Reset text',
   opacity: 'Reset opacity',
+  blend: 'Reset blend mode',
   visible: 'Reset visibility',
+  radius: 'Reset corner radius',
   size: 'Reset size and position',
+  name: 'Reset layer name',
   swap: 'Reset swapped instances',
   other: 'Reset other changes',
 };
 
-const kindOf = (name: string, text: boolean): ResetKind => {
+const kindOf = (name: string, n: SvgNode): ResetKind => {
+  const text = attr(n, 'data-mvs-text') !== undefined;
+  if (name === 'data-name') return 'name';
   if (/^(fill|data-mvs-(fill|grad|tile|adjust|shader))/.test(name)) return 'fill';
   if (/^(stroke|marker|paint-order|data-mvs-(brush|ink|side|ends|stroke))/.test(name)) return 'stroke';
   if (/^(filter$|data-mvs-(live|fx|effect))/.test(name)) return 'effect';
-  if (/^(opacity|mix-blend-mode|style)$/.test(name)) return 'opacity';
+  if (name === 'opacity') return 'opacity';
+  if (name === 'style') return 'blend';
   if (/^(visibility|display)$/.test(name)) return 'visible';
   if (text) return 'text';
+  if (n.tag === 'rect' && /^(r[xy]|data-mvs-(radius|corners|smooth))$/.test(name)) return 'radius';
   if (/^(d|[xy][12]?|c[xy]|r[xy]?|width|height|points|transform|data-mvs-(radius|corners|smooth|shape|size|rot|sides|ratio|arc))$/.test(name)) return 'size';
   return 'other';
 };
@@ -49,16 +55,16 @@ export function changesOn(source: string, ids: number[]): ResetKind[] {
   for (const id of ids) {
     const n = doc.nodes[id];
     if (!instanceOf(doc, id)) continue;
-    for (const k of changedOn(n)) out.add(kindOf(k, attr(n, 'data-mvs-text') !== undefined));
+    for (const k of changedOn(n)) out.add(kindOf(k, n));
   }
-  if (fxGroups(doc, ids).length) out.add('effect');
+  for (const n of changedGroups(doc, ids)) for (const k of changedOnGroup(doc, n)) out.add(kindOf(k, n));
   const g = wholeInstance(doc, ids);
   if (g && attr(g, SWAPS_ATTR)) out.add('swap');
   return (Object.keys(RESET_LABEL) as ResetKind[]).filter((k) => out.has(k));
 }
 
-/** The picked groups of an instance (itself too) with effects its main doesn't have. */
-function fxGroups(doc: SvgDoc, ids: number[]): SvgNode[] {
+/** The picked groups of an instance (itself too) with something its main doesn't have. */
+function changedGroups(doc: SvgDoc, ids: number[]): SvgNode[] {
   const has = new Set(ids);
   const seen = new Set<number>();
   for (const id of ids) {
@@ -69,7 +75,7 @@ function fxGroups(doc: SvgDoc, ids: number[]): SvgNode[] {
       seen.add(p);
     }
   }
-  return [...seen].map((p) => doc.nodes[p]).filter((n) => attr(n, 'data-mvs-made') === undefined && fxChanged(n));
+  return [...seen].map((p) => doc.nodes[p]).filter((n) => attr(n, 'data-mvs-made') === undefined && changedOnGroup(doc, n).length > 0);
 }
 
 function wholeInstance(doc: SvgDoc, ids: number[]): SvgNode | null {
@@ -85,11 +91,14 @@ export function resetChanges(source: string, ids: number[], kind: ResetKind | nu
   for (const id of ids) {
     const n = doc.nodes[id];
     if (!instanceOf(doc, id)) continue;
-    const names = changedOn(n).filter((k) => kind === null || kindOf(k, attr(n, 'data-mvs-text') !== undefined) === kind);
+    const names = changedOn(n).filter((k) => kind === null || kindOf(k, n) === kind);
     const note = names.length ? changedOn.settle(n, names) : null;
     if (note) edits.push(note);
   }
-  if (kind === 'effect' || kind === null) for (const n of fxGroups(doc, ids)) edits.push(settleFx(n));
+  for (const n of changedGroups(doc, ids)) {
+    const names = changedOnGroup(doc, n).filter((k) => kind === null || kindOf(k, n) === kind);
+    if (names.length) edits.push(changedOn.settle(n, names));
+  }
   const g = kind === 'swap' || kind === null ? wholeInstance(doc, ids) : null;
   const swaps = g && removeAttrEdit(source, g, SWAPS_ATTR);
   if (swaps) edits.push(swaps);

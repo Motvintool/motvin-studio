@@ -377,11 +377,11 @@ export function pickedLayers(doc: SvgDoc, ids: number[]): SvgNode[] {
   return [...units.values()].sort((a, b) => a.start - b.start);
 }
 
-export function duplicateNodes(source: string, ids: number[]): EditResult {
+export function duplicateNodes(source: string, ids: number[], copy: (markup: string) => string = (m) => m): EditResult {
   const doc = parseSvg(source);
   // Like Figma: a group picked whole (a boolean group too) is copied as one group, next to itself.
   const nodes = pickedLayers(doc, ids);
-  const edits = nodes.map((n) => insertAfterEdit(source, n, source.slice(n.start, n.end)));
+  const edits = nodes.map((n) => insertAfterEdit(source, n, copy(source.slice(n.start, n.end))));
   const next = applyEdits(source, edits);
   // Where each copy landed: after its original, shifted by the copies put in before it.
   let shift = 0;
