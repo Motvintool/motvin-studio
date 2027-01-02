@@ -4,7 +4,8 @@ import { BASE } from './base';
 
 /** Inside the app when it starts with /studio; the site's pages (/icons, /terms…) are a full page load. */
 const inApp = (href: string) => href === BASE || href.startsWith(BASE + '/') || href.startsWith(BASE + '?') || href.startsWith(BASE + '#');
-const strip = (href: string) => href.slice(BASE.length) || '/';
+// (Always from the top: "?project=…" alone would stay on the page that is open.)
+export const strip = (href: string) => '/' + href.slice(BASE.length).replace(/^\//, '');
 
 /** Next's useRouter(), on react-router: push and replace. */
 export function useRouter() {

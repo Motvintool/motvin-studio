@@ -319,7 +319,6 @@ import {
 } from '@/lib/studio/text';
 import { FileTooBigError, StorageFullError } from '@/lib/studio/browserStore';
 import { downloadMot } from '@/lib/studio/mot';
-import { useOnline } from '@/lib/studio/online';
 import { textKey, turnFont, type TextKey } from '@/lib/studio/textKeys';
 import type { TypingState } from './TextTyping';
 import { MissingFonts, useMissingFonts } from './MissingFonts';
@@ -464,6 +463,7 @@ import { PanelResizer, useSavedPanelWidths } from './PanelResizer';
 import { highlight, SourceEditor, type Mark } from './SourceEditor';
 import { DRAW_TOOLS, EMPTY_SELECTION, FRAME_SELECTION, snapStep, type Selection, type Tool } from './StudioCanvas';
 import type { DrawKind as ShapeKind } from '@/lib/studio/edit';
+import { SaveMark } from './SaveMark';
 import { TitlePopover } from './TitlePopover';
 import { layerAt, Viewport, type ToolItem } from './Viewport';
 
@@ -970,7 +970,6 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const owedRef = useRef<Owed[]>([]);
   const cameDown = useRef(new Map<string, StudioFrame[]>());
   useState(() => setFontOwner(file.owner)); // (whose own fonts the lists show; before they're read)
-  const online = useOnline();
   const [saveState, setSaveState] = useState<SaveState>('saved');
   /** Why it can't be saved, when there's something to do about it: the computer is full, or the file too big. */
   const [full, setFull] = useState<StorageFullError | FileTooBigError | null>(null);
@@ -1189,7 +1188,6 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const last = segs[segs.length - 1];
     return last && last.cmd !== 'Z' ? last.end : null;
   }, [doc, penPath, tool]);
-  const viewBox = viewBoxOf(doc);
   // The file as exported (Copy, Download, Code) follows a step behind while you drag: exported on every frame, a file
   // with a big photo lagged.
   const outDoc = useDeferredValue(doc);
@@ -9017,13 +9015,6 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     </span>
   ) : null;
 
-  const [, , vbW, vbH] = viewBox;
-  // The size in the title: the open artboard's, or with a free layer open, the artboard it goes back to.
-  const titleFrame = activeFrame.free ? frames.findLast((f) => !f.free) : undefined;
-  const iconW = doc.root ? (attr(doc.root, 'width') ?? String(vbW)) : String(vbW);
-  const iconH = doc.root ? (attr(doc.root, 'height') ?? String(vbH)) : String(vbH);
-  const titleSize = !activeFrame.free ? { w: iconW, h: iconH } : titleFrame ? iconSize(titleFrame.source) : null;
-
   const sourceView = (
     <div className="mvs-pane">
       <div className="mvs-pane-head">
@@ -9299,20 +9290,13 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 <TitlePopover
                   title={fileName}
                   onRename={setFileName}
-                  folders={folders ?? []}
+                  folders={folders}
                   folderId={projectId}
                   onFolder={moveToFolder}
                   onCreateFolder={newFolder}
+                  onOpenFolder={(id) => fadeTo(() => router.push(id ? `/studio?project=${encodeURIComponent(id)}` : '/studio'))}
                 />
-                {/* The artboard's size. It stays while a free layer is picked, so picking one doesn't shift the title. */}
-                {!emptyBoard && titleSize && (
-                  <span className="mvs-title-chip">
-                    {titleSize.w} × {titleSize.h}
-                  </span>
-                )}
-                <span className={`mvs-save mvs-save--${saveState}`} role="status" title={full?.message}>
-                  {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? (full?.short ?? 'Not saved') : online ? 'Saved' : 'Saved · Offline'}
-                </span>
+                <SaveMark owner={file.owner} state={saveState} problem={full} onOpen={() => fadeTo(() => router.push('/studio/settings#storage'))} />
               </div>
 
               <div className="mvs-top-right">

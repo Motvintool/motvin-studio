@@ -100,17 +100,6 @@ html body .mvs-app .mvs-mono * {
 }
 .mvs-title input:hover { background: var(--st-field-hover); }
 .mvs-title input:focus { background: var(--st-field-press); border-color: transparent; }
-.mvs-title-chip {
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  background: var(--mvs-field);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 22px;
-  color: var(--mvs-muted);
-  white-space: nowrap;
-}
 .mvs-pill {
   display: inline-flex;
   align-items: center;
@@ -973,6 +962,9 @@ body .mvs-app .mvs-viewport .mvs-toolbar * {
 /* ------------------------------------------------ top bar: compact tool bar
    One rhythm like a design tool: every control 28px tall, 13px/500 text,
    quiet until hovered. Comes last so it wins over the shared styles above. */
+/* Each side is at least as wide as what it holds and the name in the middle gives way: with two equal halves the
+   wider left side (menu, four tabs, undo, redo) ran under a long name. */
+.mvs-app .mvs-top { grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); }
 .mvs-app .mvs-top { --mvs-top: 48px; height: 48px; padding: 0 10px; gap: 12px; }
 .mvs-app .mvs-top-left { gap: 2px; }
 .mvs-app .mvs-top-right { gap: 4px; }
@@ -986,7 +978,6 @@ body .mvs-app .mvs-viewport .mvs-toolbar * {
 .mvs-app .mvs-top .mvs-icon-btn:disabled { color: var(--st-disabled); }
 .mvs-app .mvs-top-center { gap: 6px; }
 .mvs-app .mvs-title input { height: 28px; padding: 0 6px; border-radius: 7px; font-size: 12px; font-weight: 500; }
-.mvs-app .mvs-title-chip { height: 20px; padding: 0 6px; border-radius: 5px; font-size: 11px; line-height: 20px; font-variant-numeric: tabular-nums; }
 .mvs-app .mvs-soft-btn {
   height: 28px;
   padding: 0 10px;
@@ -1037,9 +1028,25 @@ body .mvs-app .mvs-viewport .mvs-toolbar * {
 .mvs-split-pop { left: auto; right: 0; min-width: 200px; z-index: 40; }
 .mvs-split-pop .mvs-menu-item { white-space: nowrap; }
 
-.mvs-save { font-size: 12px; font-weight: 500; color: var(--mvs-muted); white-space: nowrap; }
-.mvs-save--saving { color: var(--mvs-muted); }
-.mvs-save--error { color: #d23c3c; }
+/* The cloud after the file's name, when there is something to know: where the work is kept shows in a card under the pointer. */
+.mvs-save { position: relative; flex: none; display: flex; margin-left: -4px; }
+.mvs-app .mvs-save-btn { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.mvs-app .mvs-save-btn:hover { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-app .mvs-save-btn:focus-visible { outline: 2px solid var(--mvs-accent); outline-offset: 0; }
+.mvs-app .mvs-save-btn svg { flex: none; width: 16px; height: 16px; }
+.mvs-app .mvs-save.is-failed .mvs-save-btn { color: #e5484d; }
+/* (Only a save that takes a while breathes; quick ones, after every change, stay still.) */
+.mvs-save.is-busy svg { animation: mvs-save-busy 1.4s ease-in-out 1.5s infinite; }
+/* A sync with nothing else to say: shown only past 3 seconds, and beside the name, so it never moves the name. */
+.mvs-top-center { position: relative; }
+.mvs-save.is-passing { position: absolute; left: 100%; margin-left: 2px; animation: mvs-save-late 3s step-end; }
+@keyframes mvs-save-late { from { visibility: hidden; } }
+@keyframes mvs-save-busy { 50% { opacity: 0.35; } }
+.mvs-save-tip { position: absolute; top: calc(100% + 8px); left: 50%; z-index: 40; display: grid; gap: 2px; width: max-content; max-width: 260px; padding: 10px 14px; border-radius: 10px; background: var(--mvs-field); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28); color: var(--mvs-ink); font-size: 12px; line-height: 17px; opacity: 0; visibility: hidden; transform: translateX(-50%); pointer-events: none; transition: opacity var(--mvs-ease), visibility var(--mvs-ease); }
+.mvs-save-tip strong { font-weight: 500; }
+.mvs-save-tip small { font-size: 12px; color: var(--mvs-muted); }
+.mvs-save-btn:is(:hover, :focus-visible) + .mvs-save-tip { opacity: 1; visibility: visible; }
+.mvs-save-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* ----------------------------------------------------------------- narrow */
 @media (max-width: 1200px) {
@@ -1136,8 +1143,17 @@ body .mvs-app .mvs-viewport .mvs-toolbar * {
 .mvs-app .mvs-side-tabs .mvs-side-add:hover,
 .mvs-app .mvs-pages-head .mvs-side-add:hover { background: var(--mvs-field); color: var(--mvs-ink); }
 /* Top-bar title: click for a card with the file's Name and Folder, like Framer. */
-.mvs-title-wrap { position: relative; }
+.mvs-title-wrap { position: relative; display: flex; align-items: center; min-width: 0; }
+.mvs-app .mvs-title-crumb { max-width: 140px; height: 28px; padding: 0 6px; overflow: hidden; border: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-title-crumb:hover { color: var(--mvs-ink); }
+.mvs-app .mvs-title-crumb:focus-visible { outline: 2px solid var(--mvs-accent); outline-offset: 0; }
+.mvs-title-slash { margin-right: 4px; color: var(--mvs-muted); font-size: 12px; opacity: 0.6; }
+.mvs-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mvs-title-btn svg { flex: none; width: 12px; height: 12px; color: var(--mvs-muted); }
 .mvs-app .mvs-title-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   max-width: 260px;
   height: 28px;
   padding: 0 8px;
@@ -3167,19 +3183,15 @@ body .mvs-app .mvs-viewport.is-cur-text .mvs-world :not(.mvs-frame-label, .mvs-f
 /* Narrow windows keep the file name and saved state; only the size chip goes. */
 @media (max-width: 1200px) {
   .mvs-app .mvs-top-center { display: flex; }
-  .mvs-app .mvs-top-center .mvs-title-chip { display: none; }
+  .mvs-app .mvs-title-crumb, .mvs-app .mvs-title-slash { display: none; }
   .mvs-app .mvs-top-center .mvs-title-btn { max-width: 160px; }
-  /* Each side is at least as wide as what it holds: with two equal halves the wider left side (menu, four tabs,
-     undo, redo) ran under the title and the Saved mark in a 1024px window, text over text. */
-  .mvs-app .mvs-top { grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); }
 }
 
 /* Narrower still, the title gives way: it shortens with an ellipsis rather than meet the tool bar. */
 @media (max-width: 900px) {
   .mvs-app .mvs-top { grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 8px; }
-  .mvs-app .mvs-top-center { justify-content: center; overflow: hidden; }
+  .mvs-app .mvs-top-center { justify-content: center; }
   .mvs-app .mvs-top-center .mvs-title-btn { min-width: 0; flex: 0 1 auto; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mvs-app .mvs-top-center [role=status] { flex: none; }
 }
 /* Under 860px the header's controls no longer fit at all (menu, four tool tabs, undo, redo, zoom, Share, Copy SVG
    come to more than the window): the tabs tighten, the title shortens further, and the Undo, Redo and Performance

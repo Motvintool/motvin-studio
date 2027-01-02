@@ -33,8 +33,8 @@ export function driveAccount(owner: string): string | null {
 }
 
 /** A fresh key from Motvin's server (connect-once), kept for this browser's tabs. */
-async function serverKey(owner: string): Promise<string> {
-  const key = await driveServerKey();
+async function serverKey(owner: string, fresh = false): Promise<string> {
+  const key = await driveServerKey(fresh);
   saveToken({ value: key.access_token, email: key.email, owner, expires: Date.now() + Math.max(60, key.expires_in - 300) * 1000 });
   return key.access_token;
 }
@@ -194,6 +194,17 @@ async function access(owner: string | undefined, silent = false): Promise<string
     }
   }
   throw new Error('Google Drive needs you to sign in again.');
+}
+
+/** Google refused the key: a truly new one. When the connection itself is gone, this browser lets go of it too. */
+async function freshKey(owner: string): Promise<string> {
+  try {
+    return await serverKey(owner, true);
+  } catch (e) {
+    if (!gone(e)) throw e;
+    forgetDrive();
+    throw new Error('Google Drive was disconnected. Connect it again.');
+  }
 }
 
 /** Drive access for one sync: a key that runs out halfway is renewed when Motvin's server can. */
@@ -361,7 +372,7 @@ function driveApi(key: Key): DriveApi {
 /** This account's Drive, to fetch one file someone opened: never opens Google's window. */
 export async function openDrive(owner: string): Promise<DriveApi> {
   const key: Key = { value: await access(owner, true) };
-  if (readLink()?.server) key.renew = () => serverKey(owner);
+  if (readLink()?.server) key.renew = () => freshKey(owner);
   return driveApi(key);
 }
 
@@ -382,7 +393,7 @@ export async function backupToDrive(
   { silent = false, leaving = false, onListed }: { silent?: boolean; leaving?: boolean; onListed?: () => void } = {},
 ): Promise<{ files: number; pulled: number }> {
   const key: Key = { value: await access(owner, silent) };
-  if (readLink()?.server) key.renew = () => serverKey(owner);
+  if (readLink()?.server) key.renew = () => freshKey(owner);
   const run = async () => {
     const everything = !silent || leaving;
     const r = await syncDrive(owner, driveApi(key), {

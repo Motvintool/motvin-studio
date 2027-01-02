@@ -8,6 +8,7 @@ import { useAuth } from '@/components/shared/AuthProvider';
 import { FileTooBigError, isOld, onOld, StorageFullError } from '@/lib/studio/browserStore';
 import { driveKnown, driveMet, driveState, driveStateOnServer, startAutoBackup, subscribeDrive, type DriveState } from '@/lib/studio/driveSync';
 import { KIND_ICONS } from '@/components/studio/kindIcons';
+export { timeAgo } from '@/lib/studio/backupNote';
 import { readSettings } from '@/lib/studio/files';
 import { exportSvg } from '@/lib/studio/share';
 import { MOST_CARDS, MOST_PROJECTS, showPlace, SHOWN_CSS } from '@/lib/studio/shown';
@@ -81,17 +82,6 @@ export function useNow(every = 30_000): number {
     return () => clearInterval(id);
   }, [every]);
   return now;
-}
-
-/** "just now", "5 min ago", "3 h ago", "2 days ago". */
-export function timeAgo(at: number, now: number): string {
-  const min = Math.floor((now - at) / 60_000);
-  if (min < 1) return 'just now';
-  if (min < 60) return `${min} min ago`;
-  const h = Math.floor(min / 60);
-  if (h < 24) return `${h} h ago`;
-  const d = Math.floor(h / 24);
-  return `${d} day${d === 1 ? '' : 's'} ago`;
 }
 
 /** Where to go after signing in: only a Studio page (or an icon's Studio link), so the link can't send people off-site. */

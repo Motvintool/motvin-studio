@@ -8,7 +8,8 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/shared/AuthProvider';
 import { countFiles, createProject, deleteProject, listProjects, onFilesChange, renameProject, type StudioProject, type StudioTool } from '@/lib/studio/files';
-import { ConfirmDialog, I, Popover, timeAgo, useDriveState, useNow, useSignOut, type ConfirmRequest } from './common';
+import { backupNote } from '@/lib/studio/backupNote';
+import { ConfirmDialog, I, Popover, useDriveState, useNow, useSignOut, type ConfirmRequest } from './common';
 
 /**
  * The Studio's frame: the left sidebar (account, places, projects, storage)
@@ -61,29 +62,7 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [owner]);
-  const backup = !online
-    ? {
-        title: 'You’re offline',
-        note:
-          !drive.account || drive.phase === 'paused'
-            ? 'Saved in this browser.'
-            : drive.auto
-              ? 'Saved here. Syncs when you’re back online.'
-              : 'Saved in this browser. Auto sync is off.',
-      }
-    : !drive.account
-      ? { title: 'Saved in this browser', note: 'Back up to Google Drive.' }
-      : drive.phase === 'saving'
-        ? { title: 'Syncing with Drive…', note: drive.account }
-        : drive.phase === 'paused'
-          ? { title: 'Drive sync paused', note: 'Sign in again to keep syncing.' }
-          : drive.phase === 'error'
-            ? { title: 'Drive sync failed', note: 'Open to try again.' }
-            : !drive.auto
-              ? { title: 'Saved in this browser', note: drive.last ? `Drive backup ${timeAgo(drive.last, now)}` : 'Drive sync is off.' }
-              : drive.pending
-                ? { title: 'Synced to Google Drive', note: 'New changes sync in a moment.' }
-                : { title: 'Synced to Google Drive', note: drive.last ? timeAgo(drive.last, now) : drive.account };
+  const backup = backupNote(online, drive, now);
 
   const load = useCallback(async () => {
     const [p, c] = await Promise.all([listProjects(owner), countFiles(owner, tool)]);
@@ -254,7 +233,7 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
         </div>
 
         <div className="sth-side-foot">
-          <Link href="/studio/settings#storage" className={`sth-storage${active === 'settings' ? ' is-on' : ''}`}>
+          <Link href="/studio/settings#storage" className={`sth-storage${active === 'settings' ? ' is-on' : ''}`} title={backup.why}>
             {online && drive.account ? <I.cloud /> : <I.cloudOff />}
             <span role="status">
               <strong>{backup.title}</strong>

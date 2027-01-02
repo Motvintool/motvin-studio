@@ -6,8 +6,8 @@ import { MenuList } from './MenuBar';
 type Folder = { id: string; name: string };
 
 /**
- * The name in the middle of the top bar. Click it for a small card with the file's Name and
- * Folder, like Framer's project title.
+ * The folder and name in the middle of the top bar, like Figma's "Drafts / File". The folder opens that
+ * folder; the name opens a small card with the file's Name and Folder.
  */
 export function TitlePopover({
   title,
@@ -16,6 +16,7 @@ export function TitlePopover({
   folderId,
   onFolder,
   onCreateFolder,
+  onOpenFolder,
 }: {
   title: string;
   onRename: (next: string) => void;
@@ -25,6 +26,8 @@ export function TitlePopover({
   onFolder?: (id: string | null) => void;
   /** Makes a folder with this name and moves the file into it. */
   onCreateFolder?: (name: string) => Promise<void>;
+  /** Goes to the files of the folder the file is in (null: all files). */
+  onOpenFolder?: (id: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(title);
@@ -63,10 +66,22 @@ export function TitlePopover({
     if (next !== title) onRename(next);
     else setDraft(title);
   };
-  const folderName = folders?.find((f) => f.id === folderId)?.name ?? 'No folder';
+  const folder = folders?.find((f) => f.id === folderId);
+  const folderName = folder?.name ?? 'No folder';
 
   return (
     <div className="mvs-title-wrap" ref={boxRef}>
+      {/* (Nothing until the folders are read, so a filed file never says "My files" for a moment.) */}
+      {folders && onOpenFolder && (
+        <>
+          <button type="button" className="mvs-title-crumb" title={`Go to ${folder?.name ?? 'My files'}`} onClick={() => onOpenFolder(folder?.id ?? null)}>
+            {folder?.name ?? 'My files'}
+          </button>
+          <span className="mvs-title-slash" aria-hidden="true">
+            /
+          </span>
+        </>
+      )}
       <button
         type="button"
         className={`mvs-title-btn${open ? ' is-open' : ''}`}
@@ -77,7 +92,10 @@ export function TitlePopover({
           setOpen((v) => !v);
         }}
       >
-        {title}
+        <span className="mvs-title-text">{title}</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M7 10l5 5 5-5" />
+        </svg>
       </button>
       {open && (
         <div className="mvs-title-card" role="dialog" aria-label="File details">

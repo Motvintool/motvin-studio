@@ -57,7 +57,8 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const driveServerStatus = () => call<DriveServerStatus>('');
-export const driveServerKey = () => call<DriveServerKey>('/token', { method: 'POST' });
+/** `fresh`: Google refused the last key, so not that one again. */
+export const driveServerKey = (fresh = false) => call<DriveServerKey>('/token', { method: 'POST', ...(fresh ? { body: JSON.stringify({ fresh }) } : {}) });
 export const driveServerDisconnect = () => call<{ disconnected: boolean }>('', { method: 'DELETE' });
 export const driveServerStart = (hint?: string) =>
   call<{ url: string }>('/start', { method: 'POST', body: JSON.stringify({ origin: window.location.origin, ...(hint ? { hint } : {}) }) });
