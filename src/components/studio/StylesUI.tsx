@@ -7,6 +7,7 @@ import { GradientEditor } from './FillCard';
 import { AppliedEffects, paintChip, paintText, Section, TypeRows, type LogoTools } from './EditPanel';
 import { Eye } from './LayersPanel';
 import { ContextMenu, type MenuItem } from './MenuBar';
+import type { GridStyleTools } from './LayoutGridPanel';
 import { SLIDERS, TypePreview, TypeSettings, type FamilyWeights } from './TypeSettings';
 import { besidePanel, useDismiss, type PopAt } from './popover';
 import { DETACH, HEX, HexAlpha, IconBtn, VAR_ICON, VarLibrary, type VarTools } from './VariablesUI';
@@ -65,6 +66,51 @@ const linkedId = (tools: StyleTools, kind: StyleKind, paint?: Paint) =>
 const PLUS = 'M12 5v14M5 12h14';
 const CLOSE = 'M6 6l12 12M18 6L6 18';
 const SEARCH = 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4';
+
+const freshId = () => Math.random().toString(36).slice(2, 10);
+/** Copies of styles, each right under its own, like Figma's. */
+export const duplicateStyles = (tools: StyleTools, kind: StyleKind, ids: string[]) =>
+  tools.onArrange(
+    kind,
+    listOf(tools, kind).flatMap((x) => (ids.includes(x.id) ? [x, { ...x, lib: undefined, id: freshId(), name: `${x.name} copy` }] : [x])),
+  );
+
+/* Copied styles wait in the browser's storage, so they can be pasted in another file or tab, like Figma's. */
+const CLIP = 'mvs-style-clip';
+const clipped = (kind: StyleKind): AnyStyle[] => {
+  try {
+    const c = JSON.parse(localStorage.getItem(CLIP) ?? 'null') as { kind: StyleKind; list: AnyStyle[] } | null;
+    return c?.kind === kind && Array.isArray(c.list) ? c.list : [];
+  } catch {
+    return [];
+  }
+};
+/** Copy, Cut and Paste in a style's menu; pasted ones go under `after`. */
+export function clipItems(tools: StyleTools, kind: StyleKind, ids: string[], after?: string): MenuItem[] {
+  const all = listOf(tools, kind);
+  const s = ids.length > 1 ? 's' : '';
+  const copy = () => {
+    try {
+      localStorage.setItem(CLIP, JSON.stringify({ kind, list: all.filter((x) => ids.includes(x.id)).map((x) => ({ ...x, lib: undefined })) }));
+      return true;
+    } catch {
+      return false; // (storage full: a big picture style)
+    }
+  };
+  const held = clipped(kind);
+  const paste = () => {
+    const names = new Set(all.map((x) => x.name));
+    const add = held.map((x) => ({ ...x, id: freshId(), name: names.has(x.name) ? `${x.name} copy` : x.name }));
+    const at = all.findIndex((x) => x.id === after);
+    tools.onArrange(kind, at < 0 ? [...all, ...add] : [...all.slice(0, at + 1), ...add, ...all.slice(at + 1)]);
+  };
+  const own = ids.length > 0 && all.every((x) => !ids.includes(x.id) || !x.lib);
+  return [
+    ...(ids.length ? [{ label: `Copy style${s}`, onSelect: copy }] : []),
+    ...(own ? [{ label: `Cut style${s}`, onSelect: () => copy() && tools.onRemove(kind, ids) }] : []),
+    { label: held.length > 1 ? 'Paste styles here' : 'Paste style here', disabled: !held.length, onSelect: paste },
+  ];
+}
 
 const portalTo = () => document.querySelector('.mvs-app') ?? document.body;
 /** A style's settings as a text, to draw and to edit it. */
@@ -159,6 +205,7 @@ function StyleList({
   const inFolder = (g: string) => all.filter((s) => groupOf(s.name) === g || groupOf(s.name).startsWith(`${g}/`)).map((s) => s.id);
   const open = (s: AnyStyle, e: React.MouseEvent<HTMLElement>) => {
     e.preventDefault();
+    e.stopPropagation();
     const row = e.currentTarget;
     const ids = picked.includes(s.id) ? picked : [s.id];
     setPicked(ids);
@@ -176,11 +223,7 @@ function StyleList({
             ]),
         {
           label: many ? `Duplicate ${ids.length} styles` : 'Duplicate style',
-          onSelect: () =>
-            tools.onArrange(
-              kind,
-              all.flatMap((x) => (ids.includes(x.id) ? [x, { ...x, id: Math.random().toString(36).slice(2, 10), name: `${x.name} copy` }] : [x])),
-            ),
+          onSelect: () => duplicateStyles(tools, kind, ids),
         },
         {
           label: 'Add new folder',
@@ -193,12 +236,15 @@ function StyleList({
           },
         },
         { kind: 'separator' },
+        ...clipItems(tools, kind, ids, s.id),
+        { kind: 'separator' },
         { label: many ? `Delete ${ids.length} styles` : 'Delete style', onSelect: () => tools.onRemove(kind, ids) },
       ],
     });
   };
   const folderMenu = (g: string, e: React.MouseEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     const ids = inFolder(g);
     const up = groupOf(g);
     setMenu({
@@ -493,6 +539,7 @@ function EffectProps({ style, onChange }: { style: EffectStyle; onChange: (s: Ef
         effects: [...list, { kind: 'soft', dx: o.x ?? 0, dy: o.y ?? 4, r: o.amount ?? 2, color: o.color ?? '#000000', opacity: 0.25 } as LiveEffect],
       });
     else if (action === 'live-remove') onChange({ ...style, effects: list.filter((_, i) => i !== o.count) });
+    else if (action === 'live-add' && o.effect) onChange({ ...style, effects: [...list, o.effect] });
     else if (action === 'live-set' && o.effect) onChange({ ...style, effects: list.map((e, i) => (i === o.count ? o.effect! : e)) });
   };
   return <AppliedEffects tools={{ run }} applied={style.effects} title="Properties" px={1} all styleOnly />;
@@ -697,7 +744,9 @@ export function StylesButton({ kind, tools }: { kind: 'text' | 'effect'; tools: 
   const [at, setAt] = useState<PopAt | null>(null);
   return (
     <>
-      <IconBtn label={TITLES[kind]} d={VAR_ICON} on={!!at} onClick={(e) => setAt(at ? null : besidePanel(e.currentTarget, 420))} />
+      <span className={`mvs-dots${at ? ' is-open' : ''}`}>
+        <IconBtn label={TITLES[kind]} d={VAR_ICON} on={!!at} onClick={(e) => setAt(at ? null : besidePanel(e.currentTarget, 420))} />
+      </span>
       {at && <StylesPop kind={kind} tools={tools} at={at} onClose={() => setAt(null)} />}
     </>
   );
@@ -748,11 +797,18 @@ export function LinkedStyle({
 }
 
 /** Every style in the file, shown when nothing is picked, like Figma's Styles: + makes any kind, click one to edit it. */
-export function StylesSection({ tools }: { tools: StyleTools }) {
+export function StylesSection({
+  tools,
+  grids,
+}: {
+  tools: StyleTools;
+  /** The artboard's layout grid styles, listed last like Figma's. */ grids?: GridStyleTools;
+}) {
   const [menu, setMenu] = useState<{ x: number; y: number; el: HTMLElement } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const local: StyleTools = { ...tools, colours: localOnly(tools.colours), texts: localOnly(tools.texts), effects: localOnly(tools.effects) };
   const kinds = (['text', 'colour', 'effect'] as const).filter((k) => listOf(local, k).length);
+  const pastable = menu ? (['text', 'colour', 'effect'] as const).flatMap((k) => (clipped(k).length ? clipItems(local, k, []) : [])) : [];
   const edit = (kind: StyleKind, style: AnyStyle, el: HTMLElement) =>
     setEditing(editing?.style.id === style.id ? null : { kind, style, isNew: false, at: besidePanel(el, 420) });
   return (
@@ -772,10 +828,14 @@ export function StylesSection({ tools }: { tools: StyleTools }) {
     >
       <ContextMenu
         at={menu}
-        items={(['text', 'colour', 'effect'] as const).map((kind) => ({
-          label: { text: 'Text', colour: 'Colour', effect: 'Effect' }[kind],
-          onSelect: () => menu && setEditing({ kind, style: tools.draft(kind), isNew: true, at: besidePanel(menu.el, 330) }),
-        }))}
+        items={(['text', 'colour', 'effect'] as const)
+          .map((kind): MenuItem => ({
+            label: { text: 'Text', colour: 'Colour', effect: 'Effect' }[kind],
+            onSelect: () => menu && setEditing({ kind, style: tools.draft(kind), isNew: true, at: besidePanel(menu.el, 330) }),
+          }))
+          // (It's made from the artboard's own grids.)
+          .concat(grids ? [{ label: 'Layout grid', onSelect: grids.onCreate, disabled: !grids.canCreate }] : [])
+          .concat(pastable.length ? [{ kind: 'separator' }, ...pastable] : [])}
         onClose={() => setMenu(null)}
       />
       {kinds.map((kind) => (
@@ -795,8 +855,73 @@ export function StylesSection({ tools }: { tools: StyleTools }) {
           />
         </div>
       ))}
+      {!!grids?.list.length && <GridStyleList grids={grids} />}
       {editing && <StyleCard key={`${editing.style.id}${editing.isNew}`} editing={editing} tools={tools} onClose={() => setEditing(null)} />}
     </Section>
+  );
+}
+
+/** Layout grid styles: click gives one to this artboard; right-click renames, updates or deletes. */
+function GridStyleList({ grids }: { grids: GridStyleTools }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [naming, setNaming] = useState<string | null>(null);
+  return (
+    <div>
+      <h4 className="mvs-type-head">Layout grid styles</h4>
+      <ContextMenu at={menu} items={menu?.items ?? []} onClose={() => setMenu(null)} />
+      <div className="mvs-style-list" role="list">
+        {grids.list.map((s) => (
+          <div
+            key={s.id}
+            role="listitem"
+            className={`mvs-style-row${grids.linked?.id === s.id ? ' is-on' : ''}`}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setMenu({
+                x: e.clientX,
+                y: e.clientY,
+                items: [
+                  { label: 'Use on this artboard', onSelect: () => grids.onApply(s.id) },
+                  { label: 'Rename', onSelect: () => setNaming(s.id) },
+                  { label: 'Update to this artboard’s grids', disabled: !grids.canCreate || grids.linked?.id === s.id, onSelect: () => grids.onUpdate(s.id) },
+                  { kind: 'separator' },
+                  { label: 'Delete style', onSelect: () => grids.onDelete(s.id) },
+                ],
+              });
+            }}
+          >
+            {naming === s.id ? (
+              <input
+                className="mvs-field mvs-field--wide"
+                autoFocus
+                defaultValue={s.name}
+                spellCheck={false}
+                aria-label="Style name"
+                onFocus={(e) => e.currentTarget.select()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') e.currentTarget.value = s.name;
+                  if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                  e.stopPropagation();
+                }}
+                onBlur={(e) => {
+                  const to = e.currentTarget.value.trim();
+                  if (to && to !== s.name) grids.onRename(s.id, to);
+                  setNaming(null);
+                }}
+              />
+            ) : (
+              <button type="button" className="mvs-style-use" onClick={() => grids.onApply(s.id)} onDoubleClick={() => setNaming(s.id)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                  <path d="M9 4v16M15 4v16M4 9h16M4 15h16" />
+                </svg>
+                <span className="mvs-style-name">{s.name}</span>
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -847,6 +972,7 @@ export function FontVarButton({
                   model={variables.tools.model}
                   paint={open.p.scope}
                   modes={variables.tools.modes}
+                  tools={variables.tools}
                   current={variables.bound(open.p.prop)}
                   onPick={(id) => {
                     variables.onBind(open.p.prop, id);

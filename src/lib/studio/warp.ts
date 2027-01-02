@@ -6,6 +6,8 @@ import { convertToPath, duplicateNodes, pathMarkup, pickedLayers, selectionBound
 import { fmt, type Point } from './pathData';
 import { shapeToPathData } from './shapes';
 import {
+  topLayerOf,
+  HOLDER_ATTR,
   applyEdits,
   attr,
   inherited,
@@ -335,6 +337,8 @@ type LiveKind =
   | { kind: 'texture'; size: number; radius: number; clip: boolean };
 
 const FILTER_KINDS = new Set(['blur', 'glow', 'soft', 'inner', 'grain', 'texture']);
+/** Effects that belong to one layer (drawn by its filter or behind it), so a component and its instances can have them too. */
+export const isLayerFx = (value: string) => parseLive(value).every((e) => FILTER_KINDS.has(e.kind) || e.kind === 'backdrop' || e.kind === 'glass');
 /** The group's own short id for its clip, mask and filter (so `url(#…)` stays the same while it's edited). */
 export const FX_ATTR = 'data-mvs-fx';
 /** Marks the layer that is its group's mask (it isn't drawn, only used). */
@@ -481,8 +485,11 @@ export function liveGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
     for (let cur: number | null = id; cur !== null; cur = doc.nodes[cur]?.parent ?? null) {
       const n = doc.nodes[cur];
       if (n?.tag !== 'g' || attr(n, LIVE_ATTR) === undefined) continue;
+      // The artboard's own effects aren't its layers'.
+      if (cur !== id && attr(n, HOLDER_ATTR) !== undefined) continue;
       // A mask is the whole group's: a layer picked inside a masked drawing takes effects of its own.
-      if (parseLive(attr(n, LIVE_ATTR)).every(isMasking) && !shapesWithin(doc, n).every((i) => picked.has(i))) continue;
+      const list = parseLive(attr(n, LIVE_ATTR));
+      if (list.length && list.every(isMasking) && !shapesWithin(doc, n).every((i) => picked.has(i))) continue;
       found = n;
     }
     return found;
@@ -517,11 +524,7 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
     return { source: next, select: g ? ownShapesWithin(after, g) : ids };
   }
   // A pick inside a group (its shapes) wraps the whole top group.
-  const top = (id: number) => {
-    let n = doc.nodes[id];
-    while (n && n.parent !== null && doc.nodes[n.parent].parent !== null) n = doc.nodes[n.parent];
-    return n;
-  };
+  const top = (id: number) => topLayerOf(doc, id);
   const nodes = [...new Set(ids.map((id) => top(id)?.id).filter((id): id is number => id !== undefined))]
     .map((id) => doc.nodes[id])
     .filter((n): n is SvgNode => !!n && n.parent !== null)
@@ -531,9 +534,10 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
   // itself, and one plain group picked whole (nested or not) takes any effect itself. No new group, and the
   // selection stays as it was.
   const lone = ids.length === 1 ? doc.nodes[ids[0]] : undefined;
-  const plainGroup = (n: SvgNode) =>
-    n.tag === 'g' && ['data-mvs-bool', 'data-mvs-symbol', 'data-mvs-instance', MADE_ATTR].every((k) => attr(n, k) === undefined);
+  // A component or an instance takes a layer effect itself too, like Figma's.
   const filterKind = FILTER_KINDS.has(effect.kind) || effect.kind === 'backdrop' || effect.kind === 'glass';
+  const plainGroup = (n: SvgNode) =>
+    n.tag === 'g' && ['data-mvs-bool', MADE_ATTR, ...(filterKind ? [] : ['data-mvs-symbol', 'data-mvs-instance'])].every((k) => attr(n, k) === undefined);
   const layers = pickedLayers(doc, ids);
   const owner =
     lone && SHAPE_TAGS.has(lone.tag) && filterKind && !insideMade(doc, lone) ? lone : layers.length === 1 && plainGroup(layers[0]) ? layers[0] : null;
@@ -849,9 +853,42 @@ export function expandLive(source: string, ids: number[]): string {
 }
 
 /** Redraws every live group's made copies from its own shapes. Quick, and does nothing when there are none. */
-export function refreshLive(source: string): string {
+export function refreshLive(raw: string): string {
+  const source = fillHolder(raw);
   if (!source.includes(LIVE_ATTR) && !source.includes(SHAPE_FX) && !source.includes(MASKER_ATTR)) return source;
   return refreshShapeFx(refreshGroups(source));
+}
+
+/** An empty artboard's own stroke: a line round its edge. */
+export const BORDER_ATTR = 'data-mvs-border';
+
+/** What's drawn in an artboard goes under the effects it was given while empty; its border stays its size. */
+function fillHolder(raw: string): string {
+  let source = raw;
+  if (source.includes(`${BORDER_ATTR}="`)) {
+    const doc = parseSvg(source);
+    const [x, y, w, h] = viewBoxOf(doc);
+    const edits = doc.nodes
+      .filter((n) => attr(n, BORDER_ATTR) !== undefined)
+      .flatMap((n) => Object.entries({ x, y, width: w, height: h }).flatMap(([k, v]) => (attr(n, k) === fmt(v) ? [] : [setAttrEdit(n, k, fmt(v))])));
+    if (edits.length) source = applyEdits(source, edits);
+  }
+  if (!source.includes(`${HOLDER_ATTR}="`)) return source;
+  const doc = parseSvg(source);
+  const all = doc.nodes.filter((n) => attr(n, HOLDER_ATTR) !== undefined);
+  const g = all.find((n) => n.parent === doc.root?.id);
+  // One pasted in from another artboard is a plain group here, with the effects it had.
+  const plain = all.filter((n) => n !== g).flatMap((n) => removeAttrEdit(source, n, HOLDER_ATTR) ?? []);
+  if (plain.length) return fillHolder(applyEdits(source, plain));
+  if (!g || !doc.root) return source;
+  const art = doc.root.children.map((c) => doc.nodes[c]).filter((c) => c.id !== g.id && (c.tag === 'g' || SHAPE_TAGS.has(c.tag)));
+  if (!art.length) return source;
+  const open = source.slice(g.start, g.selfClosing ? g.end : g.openEnd).replace(/\s*\/?>$/, '');
+  const inside = g.selfClosing ? '' : source.slice(g.openEnd, g.closeStart);
+  const from = Math.min(g.start, art[0].start);
+  const to = Math.max(g.end, art[art.length - 1].end);
+  // (Nothing in it moves past another layer, so what's picked stays picked.)
+  return `${source.slice(0, from)}${open}>${source.slice(from, g.start)}${inside}${source.slice(g.end, to)}</g>${source.slice(to)}`;
 }
 
 /** Marks the made <defs> that holds the filters of shapes with effects of their own. */
@@ -914,7 +951,10 @@ function refreshGroups(source: string): string {
   for (const g of groups) {
     // Groups inside another live group's made copy are copies too; skip them.
     if (insideMade(doc, g)) continue;
-    const all = g.children.map((c) => doc.nodes[c]).filter((c) => attr(c, MADE_ATTR) === undefined);
+    // (An instance's drawing is its own art.)
+    const copy = (c: SvgNode) => attr(c, MADE_ATTR) !== undefined && attr(c, MADE_ATTR) !== 'symbol';
+    const all = g.children.map((c) => doc.nodes[c]).filter((c) => !copy(c));
+    if (!all.length && attr(g, HOLDER_ATTR) !== undefined) continue;
     // Effects switched off (eye closed) aren't drawn.
     let list = parseLive(attr(g, LIVE_ATTR));
     const masks = list.filter(isMasking);
@@ -988,7 +1028,7 @@ function refreshGroups(source: string): string {
       continue;
     }
     // Old made copies go; new ones go in: shadows and 3D behind the shapes, mirrors and repeats on top.
-    for (const c of g.children.map((id) => doc.nodes[id]).filter((c) => attr(c, MADE_ATTR) !== undefined)) edits.push(replaceNodeEdit(c, ''));
+    for (const c of g.children.map((id) => doc.nodes[id]).filter(copy)) edits.push(replaceNodeEdit(c, ''));
     const firstOwn = own[0];
     const lastOwn = own[own.length - 1];
     if (!firstOwn) continue;
@@ -1031,7 +1071,7 @@ function refreshGroups(source: string): string {
   }
   // A mask layer taken out of its group, or whose mask is gone, is an ordinary layer again.
   for (const n of doc.nodes) {
-    if (attr(n, MASKER_ATTR) === undefined || maskers.has(n) || insideMade(doc, n)) continue;
+    if (attr(n, MASKER_ATTR) === undefined || maskers.has(n) || insideMade(doc, n, true)) continue;
     for (const k of attr(n, 'visibility') === 'hidden' ? [MASKER_ATTR, 'visibility'] : [MASKER_ATTR]) {
       const e = removeAttrEdit(source, n, k);
       if (e) edits.push(e);
@@ -1067,8 +1107,12 @@ function maskArea(doc: SvgDoc, n: SvgNode, copy: string): [number, number, numbe
   return [b[0] - room, b[1] - room, b[2] - b[0] + room * 2, b[3] - b[1] + room * 2];
 }
 
-function insideMade(doc: SvgDoc, n: SvgNode): boolean {
-  for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (attr(doc.nodes[p], MADE_ATTR) !== undefined) return true;
+/** Whether a layer is part of an effect's made copies. An instance's layers aren't (`drawn`: they count too): they can have effects of their own. */
+function insideMade(doc: SvgDoc, n: SvgNode, drawn = false): boolean {
+  for (let p = n.parent; p !== null; p = doc.nodes[p].parent) {
+    const made = attr(doc.nodes[p], MADE_ATTR);
+    if (made !== undefined && (drawn || made !== 'symbol')) return true;
+  }
   return false;
 }
 

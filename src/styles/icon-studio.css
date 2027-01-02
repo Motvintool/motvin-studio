@@ -446,7 +446,12 @@ body .mvs-app .mvs-viewport .mvs-toolbar * {
 /* Drag-select box. */
 .mvs-marquee { position: absolute; z-index: 3; pointer-events: none; background: rgba(var(--st-accent-2-rgb), 0.08); border: 1px solid var(--st-accent-2); }
 .mvs-grid { stroke: var(--st-grid); stroke-width: 1; }
-.mvs-grid--strong { stroke: var(--st-grid-strong); }
+.mvs-grid--strong, .mvs-grid--edge { stroke: var(--st-grid-strong); }
+/* Zoomed out, lines too close to tell apart fade away (together they made the artboard a grey block); its edge stays.
+   --k: screen px per icon pixel; --cell: icon pixels per line. Same numbers as the card's (PAPERS_FS, PAPERS_WGSL). */
+.mvs-grid--fine { opacity: clamp(0, (var(--k, 99) * var(--cell, 1) - 3) / 3, 1); }
+.mvs-grid--strong { opacity: clamp(0, (var(--k, 99) * var(--cell, 1) * 4 - 6) / 6, 1); }
+.mvs-grid--edge { opacity: clamp(0, 1 - (var(--k, 99) * var(--cell, 1) * 4 - 6) / 6, 1); }
 .mvs-halos { color: var(--mvs-accent-soft); }
 .mvs-hit { cursor: default; transition: stroke var(--mvs-ease); }
 .mvs-hit.is-selected { cursor: move; }
@@ -1356,6 +1361,7 @@ body .mvs-app .mvs-viewport .mvs-toolbar * {
 /* Several icons picked at once (drag-box or Shift-click), like selected Figma frames: an accent ring. */
 .mvs-frame-other.is-picked { box-shadow: 0 0 0 1.5px var(--mvs-accent); }
 .mvs-frame-other.is-picked .mvs-frame-label { color: var(--mvs-accent); }
+.mvs-frame-lit { position: absolute; z-index: 3; pointer-events: none; box-shadow: 0 0 0 1px var(--mvs-accent); }
 .mvs-frame-pickbox { position: absolute; z-index: 3; pointer-events: none; box-shadow: 0 0 0 1.5px var(--mvs-accent); }
 
 /* Like Figma: an icon's name never runs wider than the icon; zoomed out it ends in "…" (just "…" when tiny).
@@ -2079,6 +2085,13 @@ body .mvs-app .mvs-viewport .mvs-canvas .mvs-typing-hit { cursor: text; }
 .mvs-var-chip { display: inline-flex; flex: none; overflow: hidden; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.12); }
 .mvs-var-chip b { flex: 1; }
 .mvs-side-acts { display: inline-flex; align-items: center; gap: 2px; }
+/* A section with nothing in it yet (no fill, stroke, effect…), like Figma's: a quieter title and only its +; the four dots
+   come with the pointer over it, or the keyboard on them, and stay while their card is open. */
+.mvs-dots { display: inline-flex; }
+.mvs-side-section:is(:has(> .mvs-side-head:only-child), :has(> .mvs-side-head + div:empty:last-child)):not(:hover) h3 { color: var(--mvs-muted); }
+@media (hover: hover) {
+  .mvs-side-section:is(:has(> .mvs-side-head:only-child), :has(> .mvs-side-head + div:empty:last-child)):not(:hover) .mvs-dots:not(.is-open, :has(.is-open, :focus-visible)) { opacity: 0; }
+}
 .mvs-paint-var { font-weight: 500; }
 .mvs-app .mvs-var-pop { width: 280px; }
 .mvs-app .mvs-var-pop .mvs-fx-pop-head .mvs-seg { flex: 1; margin-right: 4px; }

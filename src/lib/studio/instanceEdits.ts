@@ -1,6 +1,19 @@
 import { groupNodes, selectionBounds, shapesWithin, translateNodes, type EditResult } from './edit';
 import { applyEdits, attr, parseSvg, removeAttrEdit, setAttrEdit, type SvgDoc, type SvgNode, type TextEdit, innerEdit } from './svgDoc';
-import { changedOn, drawnFresh, fillSlots, INSTANCE_ATTR, instanceOf, refreshSymbols, slotsIn, SYMBOL_ATTR, symbolOf, type Masters } from './symbols';
+import {
+  changedOn,
+  drawnFresh,
+  fillSlots,
+  fxChanged,
+  INSTANCE_ATTR,
+  instanceOf,
+  refreshSymbols,
+  settleFx,
+  slotsIn,
+  SYMBOL_ATTR,
+  symbolOf,
+  type Masters,
+} from './symbols';
 import { SLOT_ATTR, SLOT_OWN, SWAPS_ATTR } from './variantNotes';
 import { freeName } from './variants';
 
@@ -21,7 +34,7 @@ export const RESET_LABEL: Record<ResetKind, string> = {
 const kindOf = (name: string, text: boolean): ResetKind => {
   if (/^(fill|data-mvs-(fill|grad|tile|adjust|shader))/.test(name)) return 'fill';
   if (/^(stroke|marker|paint-order|data-mvs-(brush|ink|side|ends|stroke))/.test(name)) return 'stroke';
-  if (/^(filter$|data-mvs-(fx|effect))/.test(name)) return 'effect';
+  if (/^(filter$|data-mvs-(live|fx|effect))/.test(name)) return 'effect';
   if (/^(opacity|mix-blend-mode|style)$/.test(name)) return 'opacity';
   if (/^(visibility|display)$/.test(name)) return 'visible';
   if (text) return 'text';
@@ -38,9 +51,25 @@ export function changesOn(source: string, ids: number[]): ResetKind[] {
     if (!instanceOf(doc, id)) continue;
     for (const k of changedOn(n)) out.add(kindOf(k, attr(n, 'data-mvs-text') !== undefined));
   }
+  if (fxGroups(doc, ids).length) out.add('effect');
   const g = wholeInstance(doc, ids);
   if (g && attr(g, SWAPS_ATTR)) out.add('swap');
   return (Object.keys(RESET_LABEL) as ResetKind[]).filter((k) => out.has(k));
+}
+
+/** The picked groups of an instance (itself too) with effects its main doesn't have. */
+function fxGroups(doc: SvgDoc, ids: number[]): SvgNode[] {
+  const has = new Set(ids);
+  const seen = new Set<number>();
+  for (const id of ids) {
+    const inst = instanceOf(doc, id);
+    for (let p = inst ? doc.nodes[id].parent : null; p !== null; p = p === inst!.id ? null : doc.nodes[p].parent) {
+      if (seen.has(p)) break;
+      if (!shapesWithin(doc, doc.nodes[p]).every((s) => has.has(s))) break;
+      seen.add(p);
+    }
+  }
+  return [...seen].map((p) => doc.nodes[p]).filter((n) => attr(n, 'data-mvs-made') === undefined && fxChanged(n));
 }
 
 function wholeInstance(doc: SvgDoc, ids: number[]): SvgNode | null {
@@ -60,6 +89,7 @@ export function resetChanges(source: string, ids: number[], kind: ResetKind | nu
     const note = names.length ? changedOn.settle(n, names) : null;
     if (note) edits.push(note);
   }
+  if (kind === 'effect' || kind === null) for (const n of fxGroups(doc, ids)) edits.push(settleFx(n));
   const g = kind === 'swap' || kind === null ? wholeInstance(doc, ids) : null;
   const swaps = g && removeAttrEdit(source, g, SWAPS_ATTR);
   if (swaps) edits.push(swaps);

@@ -32,7 +32,7 @@ import {
 } from '@/lib/studio/madeFill';
 import { BLEND_MODES } from '@/lib/studio/paint';
 import { fmt } from '@/lib/studio/pathData';
-import { nameOf, attr, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
+import { topLayerOf, nameOf, attr, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
 
 /** Other artboards and free layers a pattern can repeat too. */
 export const OtherTiles = createContext<{ id: string; name: string; tile: () => TileCopy | null }[]>([]);
@@ -757,8 +757,7 @@ const within = (doc: SvgDoc, id: number, group: number): boolean => {
   return false;
 };
 function topLayer(doc: SvgDoc, id: number): number | null {
-  let n = doc.nodes[id];
-  while (n && n.parent !== null && n.parent !== doc.root?.id) n = doc.nodes[n.parent];
+  const n = topLayerOf(doc, id);
   return n && n.parent !== null ? n.id : null;
 }
 

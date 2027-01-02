@@ -17,7 +17,19 @@ import {
 import { pickedLayers, selectedLayer, selectionBounds, shapesWithin, type DropPlace } from '@/lib/studio/edit';
 import { outline } from '@/lib/studio/picker';
 import { placedTransform } from './renderTree';
-import { nameOf, attr, CONTAINER_TAGS, kindLabel, LOCK_ATTR, NAME_ATTR, parseSvg, SHAPE_TAGS, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
+import {
+  HOLDER_ATTR,
+  nameOf,
+  attr,
+  CONTAINER_TAGS,
+  kindLabel,
+  LOCK_ATTR,
+  NAME_ATTR,
+  parseSvg,
+  SHAPE_TAGS,
+  type SvgDoc,
+  type SvgNode,
+} from '@/lib/studio/svgDoc';
 import { FRAME_SELECTION, type Selection } from './StudioCanvas';
 import { CollapseButton, PagesPanel, SectionToggle, useFold, type PagesProps } from './PagesPanel';
 import { RenameLabel } from './RenameLabel';
@@ -574,7 +586,7 @@ function LayersPanelView({
     if (!SHAPE_TAGS.has(child.tag) && !(CONTAINER_TAGS.has(child.tag) && child.tag !== 'svg')) return [];
     // A live effect's made copies aren't layers of their own: they follow the shapes they're made from.
     // An instance's drawing, though, is its layers, like Figma's: they show under the instance.
-    if (attr(child, 'data-mvs-made') === 'symbol') return rows(child, depth);
+    if (attr(child, 'data-mvs-made') === 'symbol' || attr(child, HOLDER_ATTR) !== undefined) return rows(child, depth);
     if (attr(child, 'data-mvs-made') !== undefined) return [];
     // While searching, only matching layers show, still in order (groups are searched inside too).
     if (q && !matches(child)) return child.tag === 'g' ? rows(child, depth) : [];
@@ -583,7 +595,13 @@ function LayersPanelView({
     // Inside a boolean group the shapes are never drawn themselves; their eye leaves them out of the result.
     const inBool = boolOf(node) !== null;
     // Like Figma, a picked group and its layers read as one block: the group strong, the layers inside lighter.
-    const inPicked = inBlock || (node !== root && node.tag === 'g' && !overLone.has(node.id) && shapesIn(doc, node).every((i) => selected.has(i)));
+    const inPicked =
+      inBlock ||
+      (node !== root &&
+        node.tag === 'g' &&
+        attr(node, HOLDER_ATTR) === undefined &&
+        !overLone.has(node.id) &&
+        shapesIn(doc, node).every((i) => selected.has(i)));
     // The group's mask: used, not drawn, so it isn't a hidden layer.
     const masker = attr(child, MASKER_ATTR) !== undefined;
     const hidden = masker ? maskIsOff(node) : inBool ? attr(child, BOOL_OFF_ATTR) === 'true' : attr(child, 'visibility') === 'hidden';
@@ -825,6 +843,8 @@ function LayersPanelView({
           tabIndex={-1}
           data-frame-id={f.id}
           onPointerDown={(e) => !q && startRowDrag(e, f.id, [], true)}
+          onPointerEnter={() => !dragRef.current?.started && setLayerHover({ frame: f.id, ids: null, open: f.id === activeId })}
+          onPointerLeave={() => setLayerHover(null)}
           className={`mvs-layer mvs-layer--root${activeOn ? ' is-selected' : ''}${rootDrop(f.id)}`}
           onClick={(e) => !swallowClick.current && frameClick(e, f.id, () => onSelect(FRAME_SELECTION))}
           // Right-click picks the icon first (like Figma), so its menu has Duplicate and Delete icon.
@@ -880,6 +900,8 @@ function LayersPanelView({
           tabIndex={-1}
           data-frame-id={f.id}
           onPointerDown={(e) => !q && startRowDrag(e, f.id, [], true)}
+          onPointerEnter={() => !dragRef.current?.started && setLayerHover({ frame: f.id, ids: null, open: f.id === activeId })}
+          onPointerLeave={() => setLayerHover(null)}
           className={`mvs-layer mvs-layer--root${picked.includes(f.id) ? ' is-selected is-picked' : ''}${rootDrop(f.id)}`}
           onClick={(e) => !swallowClick.current && frameClick(e, f.id, () => onActivate(f.id))}
           onContextMenu={() => {
@@ -1119,7 +1141,7 @@ const ClosedRows = memo(function ClosedRows({
   const row = (node: SvgNode, id: number, depth: number, inBlock: boolean): ReactNode[] => {
     const child = doc.nodes[id];
     if (!SHAPE_TAGS.has(child.tag) && !(CONTAINER_TAGS.has(child.tag) && child.tag !== 'svg')) return [];
-    if (attr(child, 'data-mvs-made') === 'symbol') return rows(child, depth);
+    if (attr(child, 'data-mvs-made') === 'symbol' || attr(child, HOLDER_ATTR) !== undefined) return rows(child, depth);
     if (attr(child, 'data-mvs-made') !== undefined) return [];
     if (query && !(names.get(id) ?? '').toLowerCase().includes(query)) return child.tag === 'g' ? rows(child, depth) : [];
     const masker = attr(child, MASKER_ATTR) !== undefined;

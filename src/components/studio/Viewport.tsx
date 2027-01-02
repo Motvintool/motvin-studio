@@ -31,7 +31,20 @@ import { fmt } from '@/lib/studio/pathData';
 import { effectReach, exportSvg } from '@/lib/studio/share';
 import { behindPieces, canvasSvg, layerBoxes, seesBehind, setArea } from '@/lib/studio/canvasView';
 import { asOne, memberLook, turnedBounds } from '@/lib/studio/setLook';
-import { nameOf, attr, FRAME_FILL, inherited, isLocked, parseSvg, PREVIEW_BG, PREVIEW_MASK, viewBoxOf, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
+import {
+  topLayerOf,
+  nameOf,
+  attr,
+  FRAME_FILL,
+  inherited,
+  isLocked,
+  parseSvg,
+  PREVIEW_BG,
+  PREVIEW_MASK,
+  viewBoxOf,
+  type SvgDoc,
+  type SvgNode,
+} from '@/lib/studio/svgDoc';
 import { pickAt } from '@/lib/studio/picker';
 import { readSettings } from '@/lib/studio/files';
 import { sideOf } from '@/lib/studio/strokeSide';
@@ -876,6 +889,7 @@ export function Viewport({
       set('.mvs-canvas-under', (s) => {
         s.width = `${at.w}px`;
         s.height = `${at.h}px`;
+        s.setProperty('--k', String(at.k));
       });
       // (With the art on the card only the selection's lines are in it: it takes its real size, and what keeps its size on
       // screen is told by how much. Stretched, the lines and labels grew with the zoom till it stopped.)
@@ -893,7 +907,7 @@ export function Viewport({
           s.transformOrigin = '0 0';
           s.willChange = 'transform';
         });
-      set('.mvs-frame-pickbox, .mvs-frame-outline', (s) => {
+      set('.mvs-frame-lit, .mvs-frame-pickbox, .mvs-frame-outline', (s) => {
         s.left = s.top = `${pad * v.scale}px`;
         s.width = `${vw * v.scale}px`;
         s.height = `${vh * v.scale}px`;
@@ -2201,6 +2215,23 @@ export function Viewport({
   const [frameGaps, setFrameGaps] = useState<GapMark[]>([]);
   // Hold ⌥ with an icon selected and point at another icon: the gaps between them, like Figma's measuring.
   const [hoverFrame, setHoverFrame] = useState<string | null>(null);
+  /** The pointer is on the open artboard, or its name. */
+  const [overOpen, setOverOpen] = useState(false);
+  /** The artboard layers are held over: it takes them when they're let go, so it lights up, like Figma's. */
+  const [dropOn, setDropOn] = useState<string | null>(null);
+  const dragOver: NonNullable<typeof onDragOver> = (list, ids, at, base) => {
+    const isFree = (id: string) => (id === frameAt.id ? activeFree : !!others.find((o) => o.id === id)?.free);
+    const loose = ids?.length || (list.length > 0 && list.every(isFree));
+    const under =
+      at && loose
+        ? frameRects()
+            .reverse()
+            .find((r) => !isFree(r.id) && at[0] >= r.x && at[0] <= r.x + r.w && at[1] >= r.y && at[1] <= r.y + r.h)
+        : undefined;
+    // (Within its own artboard nothing lights up.)
+    setDropOn(under && (!ids?.length || activeFree || under.id !== frameAt.id) ? under.id : null);
+    return onDragOver?.(list, ids, at, base);
+  };
   const rowHover = useSyncExternalStore(subscribeLayerHover, layerHover, noLayerHover);
   useHoverGuard(
     hoverFrame !== null,
@@ -2602,11 +2633,11 @@ export function Viewport({
       saved = true;
       // The panel's X and Y go along, and a variant leaves or joins a set as it crosses its box, like Figma's.
       setDragShift([dx, dy]);
-      if (ids === start) onDragOver?.(ids, null, toIconPx(ev.clientX, ev.clientY) as Point);
+      if (ids === start) dragOver(ids, null, toIconPx(ev.clientX, ev.clientY) as Point);
     };
     const up = (ev: PointerEvent) => {
       requestAnimationFrame(() => requestAnimationFrame(() => setDragShift(null)));
-      onDragOver?.([], null, null);
+      dragOver([], null, null);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
@@ -2899,6 +2930,16 @@ export function Viewport({
     };
   }, [ink, boxActs]);
   const cardBoxes = useMemo(() => cardFrames.map(boxOf), [cardFrames, boxOf]);
+  /** The artboard whose row in Layers the pointer is on, or that layers are held over. */
+  const pointed = dropOn ?? (rowHover && !rowHover.ids ? rowHover.frame : null);
+  const boardLit =
+    !emptyBoard &&
+    !activeFree &&
+    !frameOn &&
+    !resizing &&
+    !picked.includes(frameAt.id) &&
+    ((overOpen && tool === 'select' && !panning) || pointed === frameAt.id);
+  const pointedCard = pointed && pointed !== frameAt.id && !picked.includes(pointed) ? others.find((f) => f.id === pointed && !f.free) : undefined;
   const hoverCard = cardFrames.find((f) => f.id === hoverFrame && (setPick || !picked.includes(f.id)));
   // (In the page's units; the names layer's --k puts them on screen, so a zoom step moves them with the boards.)
   const overBox = (f: OtherFrame): CSSProperties => ({ '--fx': f.x, '--fy': f.y, '--fw': f.w, '--fh': f.h }) as CSSProperties;
@@ -3180,10 +3221,11 @@ export function Viewport({
             <div className={`mvs-frame-over is-lit${hoverCard?.free ? ' is-free' : ''}`} style={hoverCard ? overBox(hoverCard) : { display: 'none' }}>
               {hoverCard?.free && <FreeHover source={hoverCard.source} />}
             </div>
+            {pointedCard && <div className="mvs-frame-over is-lit" style={overBox(pointedCard)} />}
             <CardNames
               list={cardFrames.filter((f) => !f.free && f.w * pxOnScreen >= NAMED_FROM && inView(f, 24))}
               of={cardFrames.length}
-              isLit={(f) => hoverFrame === f.id || (!setPick && picked.includes(f.id))}
+              isLit={(f) => hoverFrame === f.id || pointed === f.id || (!setPick && picked.includes(f.id))}
               on={boxActs}
             />
           </div>
@@ -3205,12 +3247,16 @@ export function Viewport({
               <div key={i} className={`mvs-frame-guide ${g.axis === 'x' ? 'is-v' : 'is-h'}`} style={pageLine(g.axis === 'x' ? 'y' : 'x', g.from, g.to, g.at)} />
             ))}
           </div>
+          {/* Pointing at an artboard outlines it, like Figma's. */}
+          {boardLit && <div className="mvs-frame-lit" style={{ left: pad * scale, top: pad * scale, width: vw * scale, height: vh * scale }} />}
           {picked.includes(frameAt.id) && !setPick && (
             <div className="mvs-frame-pickbox" style={{ left: pad * scale, top: pad * scale, width: vw * scale, height: vh * scale }} />
           )}
           {!emptyBoard && !activeFree && (
             <div
-              className={`mvs-frame-label${frameOn || picked.includes(frameAt.id) ? ' is-on' : ''}`}
+              className={`mvs-frame-label${frameOn || boardLit || picked.includes(frameAt.id) ? ' is-on' : ''}`}
+              onPointerEnter={() => setOverOpen(true)}
+              onPointerLeave={() => setOverOpen(false)}
               style={{ left: pad * scale, top: pad * scale - 22, maxWidth: frameAction ? vw * scale - 28 : vw * scale }}
               onPointerDown={onLabelDown}
             >
@@ -3263,11 +3309,12 @@ export function Viewport({
             width={canvasW}
             height={canvasH}
             showGrid={showGrid}
+            onBoardHover={setOverOpen}
             showPoints={showPoints}
             onSelect={onSelect}
             onBeginEdit={onBeginEdit}
             onDrawn={onDrawn}
-            onMoving={(ids, p, base) => onDragOver?.([], ids, p && [frameAt.x + ((p[0] - vx) * iconPx) / vw, frameAt.y + ((p[1] - vy) * iconPx) / vw], base)}
+            onMoving={(ids, p, base) => dragOver([], ids, p && [frameAt.x + ((p[0] - vx) * iconPx) / vw, frameAt.y + ((p[1] - vy) * iconPx) / vw], base)}
             onMoved={
               onDropLayers ? (ids, p) => onDropLayers(ids, [frameAt.x + ((p[0] - vx) * iconPx) / vw, frameAt.y + ((p[1] - vy) * iconPx) / vw]) : undefined
             }
@@ -3654,8 +3701,7 @@ export function layerAt(source: string, rect: DOMRect, cx: number, cy: number, d
   if (id === null) return null;
   if (deep) return [id];
   const shape = d.nodes[id];
-  let top = shape;
-  while (top.parent !== null && d.nodes[top.parent].parent !== null) top = d.nodes[top.parent];
+  const top = topLayerOf(d, id) ?? shape;
   return top.id === shape.id ? [shape.id] : shapesWithin(d, top);
 }
 

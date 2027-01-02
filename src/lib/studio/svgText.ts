@@ -1,4 +1,5 @@
 import type { Font } from 'opentype.js';
+import { readEffects } from './designSvg';
 import { applyEdits, attr, keepAttr, parseSvg, type SvgDoc, type SvgNode, type TextEdit, replaceNodeEdit } from './svgDoc';
 import { readStyle } from './fontNames';
 import { plainColours } from './plainColours';
@@ -48,6 +49,9 @@ const PROPS = [
 ];
 /** Not passed down from the groups the text sits in (they keep their own). */
 const OWN_ONLY = new Set(['display', 'opacity']);
+
+/** Whether an SVG has something of another app's to make the editor's own: its texts, its shadows and blurs. */
+export const fromElsewhere = (svg: string) => hasSvgText(svg) || /<filter[\s>]/.test(svg);
 
 /** Whether an SVG has any text from another app. */
 export function hasSvgText(svg: string): boolean {
@@ -220,8 +224,9 @@ function textsOf(doc: SvgDoc): Found[] {
  * `read` and `own` stand in for the font files and the person's own fonts (tests).
  */
 export async function textToLayers(raw: string, opts: { read?: (file: string) => Promise<ArrayBuffer>; own?: LogoFont[] } = {}): Promise<string> {
-  // Everything from another app comes through here: its colours become the editor's own (hex + opacity) first.
-  const svg = plainColours(raw);
+  // Everything from another app comes through here: its colours become the editor's own (hex + opacity) first,
+  // and its shadows and blurs effects of the layers.
+  const svg = readEffects(plainColours(raw));
   if (!hasSvgText(svg)) return svg;
   const doc = parseSvg(svg);
   const found = textsOf(doc);

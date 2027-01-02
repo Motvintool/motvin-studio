@@ -2,6 +2,7 @@ import { CORNERS_ATTR, RADIUS_ATTR } from './shapes';
 import { fmt, type Point } from './pathData';
 import { applyEdits, attr, inherited, parseSvg, setAttrEdit, SHAPE_TAGS, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { transformPathData } from './transform';
+import { instanceOf } from './symbols';
 import { LIVE_ATTR, parseLive, setLiveAt, type LiveEffect } from './warp';
 import { scaleMore, scaleRuns } from './text';
 
@@ -79,8 +80,10 @@ export function scaleLooks(source: string, ids: number[], k: number, from: Point
   }
   let out = applyEdits(source, edits);
   // Effects last: each is rebuilt (its filter too) with its distances scaled.
-  const owners = layersAndInside(parseSvg(out), ids)
-    .filter((n) => attr(n, LIVE_ATTR) !== undefined)
+  const now0 = parseSvg(out);
+  const owners = layersAndInside(now0, ids)
+    // (An instance is scaled as a whole, its effects with it.)
+    .filter((n) => attr(n, LIVE_ATTR) !== undefined && !instanceOf(now0, n.id))
     .map((n) => n.id);
   for (const id of owners) {
     const now = parseSvg(out);

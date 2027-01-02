@@ -1,8 +1,8 @@
 import { setAttrsOn } from './edit';
-import { fillLayers, setFillLayers } from './fills';
+import { boardLayers, emptyBoard, fillLayers, hideBoard, isBoard, setFillLayers, stackBoard } from './fills';
 import { fillWithImage, imageFillOf, updateImageFill, type ImageAdjust, type ImageChange, type ImageMode } from './imageFill';
 import { joinColour, relinkLetters } from './letterColours';
-import { letterPaintEdit } from './letterPaint';
+import { asFill, letterPaintEdit } from './letterPaint';
 import { gradientOf, letterGradient, setGradient, type Gradient } from './logo';
 import { applyEdits, attr, parseSvg, removeAttrEdit, setAttrEdit, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { textOf, type LogoText } from './text';
@@ -142,6 +142,11 @@ export const newStyleId = () => Math.random().toString(36).slice(2, 10);
 
 /** Fills (or strokes) the picked shapes with a colour style and links them to it. */
 export function applyColourStyle(source: string, ids: number[], style: ColourStyle, paint: Paint): string {
+  // (The artboard is always the first node.)
+  if (paint === 'fill' && ids.includes(0)) {
+    const rest = ids.filter((id) => id !== 0);
+    return styleBoard(rest.length ? applyColourStyle(source, rest, style, paint) : source, style);
+  }
   // A picture style fills (never strokes): each shape takes the picture, keeping its own fit, crop and adjustments.
   if (style.picture) {
     if (paint !== 'fill') return source;
@@ -166,6 +171,26 @@ export function applyColourStyle(source: string, ids: number[], style: ColourSty
   return setAttrsOn(source, ids, { [paint]: style.color, [`${paint}-opacity`]: null, [STYLE_ATTR[paint]]: style.id, [`data-mvs-${paint}-var`]: null });
 }
 
+/** The artboard's Fill in a colour style, linked to it. */
+function styleBoard(source: string, style: ColourStyle): string {
+  let out = emptyBoard(source);
+  if (style.picture) out = withPicture(out, [0], style.picture);
+  else if (style.gradient) {
+    out = stackBoard(setFillLayers(out, 0, [{ fill: style.color, opacity: 1 }]));
+    out = setGradient(out, [boardLayers(parseSvg(out))[0].id], style.gradient);
+  } else out = setFillLayers(out, 0, style.fills ?? [{ fill: style.color, opacity: 1 }]);
+  return setAttrsOn(out, [0], { [STYLE_ATTR.fill]: style.id });
+}
+
+/** The artboard drawn in its (changed) style again; hidden, it stays so. */
+function restyleBoard(source: string, style: ColourStyle): string {
+  const doc = parseSvg(source);
+  if (!doc.root || attr(doc.root, STYLE_ATTR.fill) !== style.id) return source;
+  const was = boardLayers(doc);
+  const out = styleBoard(source, style);
+  return was.length && was.every((l) => l.hidden) ? hideBoard(out, true) : out;
+}
+
 /** Unlinks the picked shapes from their colour style (Figma's Detach style); the colour stays. */
 export function detachColourStyle(source: string, ids: number[], paint: Paint): string {
   return setAttrsOn(source, ids, { [STYLE_ATTR[paint]]: null });
@@ -184,13 +209,14 @@ export function colourStyleOf(doc: SvgDoc, ids: number[], paint: Paint): string 
  */
 export function restyleColour(source: string, style: ColourStyle, before: string, beforeFills?: StyleFill[]): string {
   if (!source.includes(style.id)) return source;
+  source = restyleBoard(source, style);
   const doc = parseSvg(source);
   const edits: TextEdit[] = [];
   // Several fills: a shape still showing the old stack takes the new one; one changed by hand is detached.
   const stacked: number[] = [];
   for (const n of doc.nodes)
     for (const paint of ['fill', 'stroke'] as const) {
-      if (attr(n, STYLE_ATTR[paint]) !== style.id) continue;
+      if (attr(n, STYLE_ATTR[paint]) !== style.id || (paint === 'fill' && isBoard(n))) continue;
       if (paint === 'fill' && style.fills && beforeFills) {
         if (sameFills(styleFillsOf(doc, n), beforeFills)) stacked.push(n.id);
         else edits.push(setAttrEdit(n, STYLE_ATTR[paint], ''));
@@ -207,7 +233,8 @@ export function restyleColour(source: string, style: ColourStyle, before: string
 
 /** A shape's fills as a style's (bottom first): a stack of plain colours, else its one plain colour; null otherwise. */
 export function styleFillsOf(doc: SvgDoc, n: SvgNode): StyleFill[] | null {
-  const layers = fillLayers(doc, n);
+  const layers = isBoard(n) ? boardLayers(doc) : fillLayers(doc, n);
+  if (isBoard(n) && !layers?.length) return null;
   // (Auto colour, currentColor, is the icon's own ink: fine in any file too.)
   const plain = (v: string) => /^#[0-9a-f]{3,8}$/i.test(v) || v === 'currentColor';
   if (layers)
@@ -277,8 +304,9 @@ export function unlinkChangedPicture(source: string, ids: number[], change: Imag
  */
 export function restylePicture(source: string, style: ColourStyle): string {
   if (!style.picture || !source.includes(style.id)) return source;
+  source = restyleBoard(source, style);
   const doc = parseSvg(source);
-  const linked = doc.nodes.filter((n) => attr(n, STYLE_ATTR.fill) === style.id);
+  const linked = doc.nodes.filter((n) => !isBoard(n) && attr(n, STYLE_ATTR.fill) === style.id);
   const keep = linked.filter((n) => imageFillOf(doc, n)).map((n) => n.id);
   const drop = linked.filter((n) => !imageFillOf(doc, n)).map((n) => n.id);
   const out = drop.length ? setAttrsOn(source, drop, { [STYLE_ATTR.fill]: null }) : source;
@@ -304,10 +332,10 @@ export function withTextStyle(t: LogoText, s: TextStyle): LogoText {
 /** Every shape linked to a gradient style drawn in its (changed) gradient. */
 export function restyleGradient(source: string, style: ColourStyle): string {
   if (!style.gradient) return source;
-  let out = source;
+  let out = restyleBoard(source, style);
   for (const paint of ['fill', 'stroke'] as const) {
     const ids = parseSvg(out)
-      .nodes.filter((n) => attr(n, STYLE_ATTR[paint]) === style.id)
+      .nodes.filter((n) => attr(n, STYLE_ATTR[paint]) === style.id && !(paint === 'fill' && isBoard(n)))
       .map((n) => n.id);
     if (ids.length) out = setGradient(out, ids, style.gradient, paint);
   }
@@ -316,10 +344,10 @@ export function restyleGradient(source: string, style: ColourStyle): string {
 
 /** Drawn as linked now: every linked shape's paint swapped for the style's, whatever kind either is. */
 export function relinkColour(source: string, style: ColourStyle): string {
-  let out = source;
+  let out = restyleBoard(source, style);
   for (const paint of ['fill', 'stroke'] as const) {
     const ids = parseSvg(out)
-      .nodes.filter((n) => attr(n, STYLE_ATTR[paint]) === style.id)
+      .nodes.filter((n) => attr(n, STYLE_ATTR[paint]) === style.id && !(paint === 'fill' && isBoard(n)))
       .map((n) => n.id);
     if (ids.length) out = applyColourStyle(out, ids, style, paint);
   }
@@ -393,6 +421,11 @@ function lookOf(doc: SvgDoc, n: SvgNode, kind: string): string {
   }
   if (kind === 'effect') return JSON.stringify(parseLive(attr(n, LIVE_ATTR)).filter((e) => STYLE_EFFECT_KINDS.has(e.kind)).map((e) => ({ ...e, off: undefined }))); // prettier-ignore
   const paint = kind as Paint;
+  // The artboard's: the same look in its note or in a stack (hidden) is the same.
+  if (paint === 'fill' && isBoard(n))
+    return JSON.stringify(
+      boardLayers(doc).map((l) => (imageFillOf(doc, asFill(l.fill)) ? 'picture' : (gradientOf(doc, asFill(l.fill)) ?? [l.fill.toLowerCase(), l.opacity]))),
+    );
   if (paint === 'fill' && imageFillOf(doc, n)) return 'picture';
   const grad = gradientOf(doc, n, paint);
   if (grad) return JSON.stringify(grad);

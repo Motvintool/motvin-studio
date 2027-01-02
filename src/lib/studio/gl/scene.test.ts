@@ -3,6 +3,7 @@ import { parseSvg } from '../svgDoc';
 import { picturePaint, planLayers, sceneOf, type ScenePaint } from './scene';
 import { setWraps } from '../setLook';
 import { PAINT } from './artLayer';
+import { liveValue, refreshLive, type LiveEffect } from '../warp';
 
 const color = (css: string): [number, number, number, number] | null => (css === '#000' || css === '#000000' ? [0, 0, 0, 1] : [1, 1, 1, 1]);
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -421,6 +422,44 @@ describe('imported filters and backdrops on the card', () => {
     if (e?.kind !== 'soft') return;
     expect([e.dx, e.dy, e.r, e.spread]).toEqual([0, 4, 3, 0]);
     expect(e.color.map((v) => +v.toFixed(3))).toEqual([0.05, 0.1, 0.3, 0.5]);
+  });
+  it('so is Figma’s default one, with nothing under see-through parts', () => {
+    const cut = shadowChain.replace('<feGaussianBlur stdDeviation="3"/>', '$&<feComposite in2="hardAlpha" operator="out"/>');
+    const doc = parseSvg(`<svg viewBox="0 0 64 64"><defs><filter id="f">${cut}</filter></defs><rect width="4" height="4" fill="#000" filter="url(#f)"/></svg>`);
+    const s = sceneOf(doc, opts);
+    if (!('paints' in s)) throw new Error(s.reason);
+    expect(s.paints[0].fx?.[0].effects[0]?.kind).toBe('soft');
+    const ours = sceneOf(parseSvg(doc.source.replace('in2="hardAlpha"', 'in2="SourceAlpha"')), opts);
+    expect('paints' in ours && ours.paints[0].fx?.[0].effects[0]?.kind).toBe('soft');
+  });
+  it('stacked effects are drawn the same from their filter alone, never as a picture (its edge showed as a faint line)', () => {
+    const soft = (o = {}): LiveEffect => ({ kind: 'soft', dx: 0, dy: 4, r: 2, color: '#000000', opacity: 0.25, under: false, spread: 0, ...o });
+    const inner: LiveEffect = { kind: 'inner', dx: 0, dy: 1, r: 1, color: '#000000', opacity: 0.5, spread: 0 };
+    for (const list of [
+      [soft(), soft({ dx: 9 })],
+      [soft(), soft({ dy: 8 }), soft({ dy: 16, r: 9 }), soft({ dy: 32, r: 20 })],
+      [soft({ spread: -2 }), soft({ r: 0 }), soft({ under: true })],
+      [inner, soft(), soft({ dx: 3 })],
+      [soft(), { kind: 'blur', r: 1 }, soft({ dx: 3 })],
+    ] as LiveEffect[][]) {
+      const made = refreshLive(`<svg viewBox="0 0 64 64"><rect width="4" height="4" fill="#000" data-mvs-live="${liveValue(list)}"/></svg>`);
+      const bare = made.replace(/ data-mvs-(live|fx)="[^"]*"/g, '');
+      const [a, b] = [made, bare].map((src) => {
+        const s = sceneOf(parseSvg(src), opts);
+        if (!('paints' in s)) throw new Error(s.reason);
+        return s.paints[0].fx?.[0].effects;
+      });
+      expect(a).toHaveLength(list.length);
+      expect(b).toEqual(a);
+    }
+  });
+  it('a layer drawn as a picture knows its group, so it slides in a drag', () => {
+    const doc = parseSvg(
+      `<svg viewBox="0 0 9 9"><defs><filter id="f"><feTurbulence baseFrequency="0.1"/></filter></defs><g filter="url(#f)"><rect width="4" height="4"/></g></svg>`,
+    );
+    const s = sceneOf(doc, opts);
+    if (!('paints' in s)) throw new Error(s.reason);
+    expect(s.paints[0].path).toContain(doc.nodes.find((n) => n.tag === 'g')!.id);
   });
   it('a colour matrix (and saturate) is a matrix effect', () => {
     const doc = parseSvg(

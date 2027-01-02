@@ -352,13 +352,17 @@ uniform vec4 u_strong;
 out vec4 o;
 // How much of this pixel a line that far away covers.
 float cover(float d) { return clamp(u_line * 0.5 - abs(d) + 0.5, 0.0, 1.0); }
+// Zoomed out, lines too close to tell apart fade away (together they made the artboard a grey block), the fine ones first;
+// the artboard's edge stays. Same numbers as the open artboard's in icon-studio.css (.mvs-grid).
+vec2 fade(float s) { return clamp(vec2(s / u_line - 3.0, 4.0 * s / u_line - 6.0) / vec2(3.0, 6.0), 0.0, 1.0); }
 // Lines every step across a side of this length: every fourth one is a strong one.
 vec2 lines(float at, float len, float s) {
   float n = floor(len / s + 0.5);
   float i = clamp(floor(at / s + 0.5), 0.0, n);
   float strong = clamp(floor(at / (4.0 * s) + 0.5), 0.0, floor(n / 4.0)) * 4.0;
   float thin = mod(i, 4.0) > 0.5 ? cover(at - i * s) : max(cover(at - (i + 1.0) * s) * step(i + 0.5, n), cover(at - (i - 1.0) * s) * step(0.5, i));
-  return vec2(thin, cover(at - strong * s));
+  vec2 f = fade(s);
+  return vec2(thin * f.x, mix(max(cover(at), cover(at - len)), cover(at - strong * s), f.y));
 }
 void main() {
   vec2 p = vec2(gl_FragCoord.x, u_size.y - gl_FragCoord.y) - v_box.xy;

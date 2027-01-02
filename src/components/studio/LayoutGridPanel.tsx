@@ -43,6 +43,8 @@ import { DETACH, IconBtn, VAR_ICON } from './VariablesUI';
 export type GridStyleTools = {
   list: GridStyle[];
   linked: GridStyle | null;
+  /** The artboard has grids to make one of. */
+  canCreate: boolean;
   onCreate: () => void;
   onApply: (id: string) => void;
   /** This artboard's grids become the style's, in every artboard that uses it. */

@@ -1,8 +1,9 @@
 import { localBox, selectionBounds, setAttrsOn, setLocalSize, setSelectionBox } from './edit';
 import { fontNamed, loadedFont } from './fontNames';
+import { emptyBoard, isBoard } from './fills';
 import { relinkLetters } from './letterColours';
 import { fmt } from './pathData';
-import { applyEdits, attr, parseSvg, removeAttrEdit, setAttrEdit, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
+import { applyEdits, attr, FRAME_FILL, parseSvg, removeAttrEdit, setAttrEdit, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { lettersStyle, retext, setText, styleLetters, textFrame, textOf, type LogoText } from './text';
 import { LIVE_ATTR, liveValue, parseLive } from './warp';
 
@@ -391,17 +392,26 @@ export function boundVariable(doc: SvgDoc, ids: number[], prop: string): string 
   return keys.size === 1 && only ? only : null;
 }
 
+/** Gradients and pictures about to follow a colour: plain first (a link on one of those means it was put there since). */
+function plainPaint(source: string, ids: number[], prop: string): string {
+  const doc = parseSvg(source);
+  const at = ids.filter((id) => doc.nodes[id] && attr(doc.nodes[id], prop)?.startsWith('url('));
+  return at.length ? setAttrsOn(source, at, { [prop]: '#000000' }) : source;
+}
+
 /** Binds the picked shapes' fill (or stroke) to a variable and draws them in its value. */
 export function bindVariable(source: string, ids: number[], id: string, paint: Paint, model: Variables): string {
+  // (The artboard's Fill: one plain colour in place of all it had.)
+  if (paint === 'fill' && ids.includes(0)) source = setAttrsOn(emptyBoard(source), [0], { [FRAME_FILL]: '#000000' });
   // A variable replaces a colour style on that paint, like Figma.
-  return refreshVariables(setAttrsOn(source, ids, { [VAR_ATTR[paint]]: id, [`data-mvs-${paint}-style`]: null }), model);
+  return refreshVariables(setAttrsOn(plainPaint(source, ids, paint), ids, { [VAR_ATTR[paint]]: id, [`data-mvs-${paint}-style`]: null }), model);
 }
 
 /** Binds (or, with null, detaches) any property of the picked shapes: a number (radius, width, opacity) or a colour. */
 export function bindProp(source: string, ids: number[], prop: string, id: string | null, model: Variables): string {
   if (!id) return setAttrsOn(source, ids, { [varAttr(prop)]: null });
   const extra = prop === 'fill' || prop === 'stroke' ? { [`data-mvs-${prop}-style`]: null } : {};
-  return refreshVariables(setAttrsOn(source, ids, { [varAttr(prop)]: id, ...extra }), model);
+  return refreshVariables(setAttrsOn(prop in COLOUR_PROPS ? plainPaint(source, ids, prop) : source, ids, { [varAttr(prop)]: id, ...extra }), model);
 }
 
 /** Detach variable, like Figma: the shapes keep the colour they had, unlinked. */
@@ -464,6 +474,7 @@ const numberAttr = (prop: string, v: number) => (prop === 'opacity' ? fmt(Math.m
 /** True when this property was changed by hand between two versions of one node. */
 function changedByHand(prop: string, m: SvgNode, n: SvgNode, a: SvgDoc, b: SvgDoc): boolean {
   const op = COLOUR_PROPS[prop];
+  if (prop === 'fill' && isBoard(n)) return attr(m, FRAME_FILL) !== attr(n, FRAME_FILL);
   if (op) {
     const op0 = attr(m, op) ?? null;
     const op1 = attr(n, op) ?? null;
@@ -633,6 +644,18 @@ export function refreshVariables(source: string, model: Variables | null): strin
           continue;
         }
         const { hex, alpha } = splitColour(colour);
+        if (prop === 'fill' && isBoard(n)) {
+          // The artboard's own (a `fill` there would be every shape's). A picture chosen since: the link is over.
+          const now = attr(n, FRAME_FILL);
+          if (!now || now.startsWith('url(')) drop(n, at.name);
+          else if (now.toLowerCase() !== joinColour(hex, alpha)) edits.push(setAttrEdit(n, FRAME_FILL, joinColour(hex, alpha)));
+          continue;
+        }
+        // (A gradient or picture chosen in its place since: the link is over.)
+        if (attr(n, prop)?.startsWith('url(')) {
+          drop(n, at.name);
+          continue;
+        }
         if ((attr(n, prop) ?? '').toLowerCase() !== hex) edits.push(setAttrEdit(n, prop, hex));
         const want = alpha < 1 ? String(alpha) : null;
         // An opacity of 0 is the row's eye (hidden): it stays as it is.
@@ -791,7 +814,8 @@ export function layersUsing(source: string, id: string): number[] {
   for (const n of doc.nodes) {
     const linked = n.attrs.some((a) => LINK.test(a.name) && a.name !== FX_VAR_ATTR && a.value === id) || Object.values(fxLinks(n)).includes(id);
     if (!linked) continue;
-    if (n.tag === 'stop') {
+    // (A gradient's stop, or one of several fills: the shapes painted with it.)
+    if (n.tag === 'stop' || (n.parent !== null && doc.nodes[n.parent].tag === 'pattern')) {
       const gid = n.parent !== null ? attr(doc.nodes[n.parent], 'id') : undefined;
       if (gid)
         for (const s of doc.nodes) if ([attr(s, 'fill'), attr(s, 'stroke')].some((v) => v?.replace(/\s/g, '') === `url(#${gid})`) && !made(s)) out.add(s.id);

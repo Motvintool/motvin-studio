@@ -34,6 +34,8 @@ export function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: ()
       }
       const t = e.target as Element | null;
       if (ref.current?.contains(t) || t?.closest?.('.mvs-menu-pop, .mvs-var-pop')) return;
+      // (The open four dots close their own card with the click; closed here first, that click would open it again.)
+      if (t?.closest?.('.mvs-dots.is-open, .mvs-dots > .is-open')) return;
       latest.current();
     };
     window.addEventListener('pointerdown', close, true);

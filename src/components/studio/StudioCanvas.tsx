@@ -76,6 +76,7 @@ import {
   type SvgDoc,
   type SvgNode,
 } from '@/lib/studio/svgDoc';
+import { boardPicture } from '@/lib/studio/boardPaint';
 import type { Guides } from '@/lib/studio/guides';
 import { handleSize, handleView } from '@/lib/studio/handleView';
 import { GlHandles, type GlHandlesApi } from './GlHandles';
@@ -353,6 +354,8 @@ type Props = {
   onBeginEdit: () => string;
   /** Live result while dragging (not a new undo step). */
   onLive: (source: string) => void;
+  /** The pointer is on the artboard itself (nothing of it under the pointer), or no longer. */
+  onBoardHover?: (over: boolean) => void;
   onPenClick: (at: Point) => void;
   /** Dragging out of the pen's new point: its handle, the arriving side's own handle (⌥; null for none), and the point itself (Space). */
   onPenBend: (out: Point | null, into?: Point | null, at?: Point) => void;
@@ -423,7 +426,9 @@ type Props = {
  * pixels per line). The open artboard and the others draw the same one, so opening a layer never changes how they look.
  */
 export const PixelGrid = memo(function PixelGrid({ x, y, w, h, iconPx }: { x: number; y: number; w: number; h: number; iconPx: number }) {
-  const g = (w / iconPx) * Math.max(1, Math.ceil(iconPx / 128));
+  const px = Math.max(1, Math.ceil(iconPx / 128));
+  const g = (w / iconPx) * px;
+  const style = { '--cell': px } as CSSProperties;
   const lines = (strong: boolean) => {
     let d = '';
     for (let i = 0; i <= Math.round(w / g); i++) if ((i % 4 === 0) === strong) d += `M${x + i * g} ${y}v${h}`;
@@ -432,8 +437,17 @@ export const PixelGrid = memo(function PixelGrid({ x, y, w, h, iconPx }: { x: nu
   };
   return (
     <>
-      <path d={lines(false)} className="mvs-grid" fill="none" vectorEffect="non-scaling-stroke" pointerEvents="none" />
-      <path d={lines(true)} className="mvs-grid mvs-grid--strong" fill="none" vectorEffect="non-scaling-stroke" pointerEvents="none" />
+      <path d={lines(false)} style={style} className="mvs-grid mvs-grid--fine" fill="none" vectorEffect="non-scaling-stroke" pointerEvents="none" />
+      <path d={lines(true)} style={style} className="mvs-grid mvs-grid--strong" fill="none" vectorEffect="non-scaling-stroke" pointerEvents="none" />
+      {/* (Zoomed out, the lines fade and only its edge is left.) */}
+      <path
+        d={`M${x} ${y}h${w}v${h}h${-w}z`}
+        style={style}
+        className="mvs-grid mvs-grid--edge"
+        fill="none"
+        vectorEffect="non-scaling-stroke"
+        pointerEvents="none"
+      />
     </>
   );
 });
@@ -469,6 +483,7 @@ export function StudioCanvas({
   onSelect,
   onBeginEdit,
   onLive,
+  onBoardHover,
   onPenClick,
   onPenBend,
   onCancelEdit,
@@ -517,7 +532,7 @@ export function StudioCanvas({
    * frame made a big selection lag. Shapes drawn from others (symbol copies, boolean results, live effects) still
    * move the old way, so what they're made from follows them.
    */
-  const gliding = useRef<{ els: { el: Element; was: string | null; now?: string }[]; done: boolean; gl?: boolean; was?: string } | null>(null);
+  const gliding = useRef<{ els: { el: Element; was: string | null; now?: string }[]; done: boolean; gl?: boolean; ids?: number[]; was?: string } | null>(null);
   const canGlide = (ids: number[]): boolean => {
     if (pixelImage || !doc.root || !svgRef.current) return false;
     const moved = new Set<number>();
@@ -537,7 +552,9 @@ export function StudioCanvas({
       for (let p = doc.nodes[id].parent; p !== null && p !== undefined && doc.nodes[p] !== doc.root; p = doc.nodes[p].parent)
         if (
           (LIVE.some((a) => attr(doc.nodes[p!], a) !== undefined) && !stillMask(doc.nodes[p], moved)) ||
-          (!moved.has(p) && attr(doc.nodes[p], 'transform') !== undefined)
+          (!moved.has(p) && attr(doc.nodes[p], 'transform') !== undefined) ||
+          // (A group with another app's filter is one picture: part of it can't slide on its own.)
+          (attr(doc.nodes[p], 'filter') !== undefined && !shapesWithin(doc, doc.nodes[p]).every((x) => moved.has(x)))
         )
           return false;
       if (LIVE.some((a) => attr(doc.nodes[id], a) !== undefined)) return false;
@@ -585,7 +602,14 @@ export function StudioCanvas({
       if (follow) svg.querySelectorAll('.mvs-follow').forEach((el) => glideEls.push({ el, was: el.getAttribute('transform') }));
       if (glideEls !== els) for (const e of els) e.el.classList.remove('mvs-gliding');
       for (const e of glideEls) e.el.classList.add('mvs-gliding');
-      g = gliding.current = { els: glideEls, done: false, gl: glHub.size > 0 && !!glPlan };
+      // On the card a group may be drawn as one picture: with all of its shapes picked, it goes with them.
+      const whole = new Set(ids);
+      for (const id of ids)
+        for (let p = doc.nodes[id]?.parent; p !== null && p !== undefined && doc.nodes[p] !== doc.root && !whole.has(p); p = doc.nodes[p].parent) {
+          if (!shapesWithin(doc, doc.nodes[p]).every((x) => whole.has(x))) break;
+          whole.add(p);
+        }
+      g = gliding.current = { els: glideEls, done: false, gl: glHub.size > 0 && !!glPlan, ids: [...whole] };
       svg.classList.add('is-gliding');
       if (!follow) svg.classList.add('is-stretching');
     }
@@ -594,7 +618,7 @@ export function StudioCanvas({
       e.el.setAttribute('transform', e.now);
     }
     // The drawing on the graphics card slides by the same transform (one matrix, whatever the number of shapes).
-    if (g.gl) for (const a of glHub) a.slide(ids, parseTransform(slide));
+    if (g.gl) for (const a of glHub) a.slide(g.ids ?? ids, parseTransform(slide));
   };
   /** The selection box while a stretch glides: one outline at the new size (the real box hides till release). */
   const stretchBox = (b: { x: number; y: number; w: number; h: number }) => {
@@ -2437,6 +2461,8 @@ export function StudioCanvas({
   const bgNote = doc.root ? attr(doc.root, PREVIEW_BG) : undefined;
   const previewBg = bgNote && /^#[0-9a-f]{3,8}$/i.test(bgNote) ? bgNote : null;
   const frameFill = frameFillOf(doc);
+  // A gradient, pattern or picture needs its definitions beside it: the card draws the art, so they're nowhere else.
+  const frameDrawn = useMemo(() => (frameFill?.startsWith('url(') ? boardPicture(doc, frameFill) : ''), [doc, frameFill]);
   // App icon mask previews (editor only): the dim part is what the platform cuts off; Android also shows its safe zone.
   const previewMask = maskPreview(doc.root ? attr(doc.root, PREVIEW_MASK) : undefined, vx, vy, vw, vh);
   const offFrame = useMemo(() => {
@@ -2805,7 +2831,13 @@ export function StudioCanvas({
       {/* A background to judge the logo on (editor only: the export stays transparent). */}
       {previewBg && !freeLayer && <rect x={vx} y={vy} width={vw} height={vh} fill={previewBg} pointerEvents="none" />}
       {/* The artboard's own Fill (exported), over the preview colour and under the art. */}
-      {frameFill && !freeLayer && <rect x={vx} y={vy} width={vw} height={vh} fill={frameFill} pointerEvents="none" />}
+      {frameFill &&
+        !freeLayer &&
+        (frameDrawn ? (
+          <g pointerEvents="none" dangerouslySetInnerHTML={{ __html: frameDrawn }} />
+        ) : (
+          <rect x={vx} y={vy} width={vw} height={vh} fill={frameFill} pointerEvents="none" />
+        ))}
       {!freeLayer &&
         sets?.map(
           ({ key, rect: b, look, radius, angle }) =>
@@ -2887,7 +2919,12 @@ export function StudioCanvas({
   return (
     <>
       {/* (Always at its real size: it's a few boxes, and stretched their hairlines grew thick.) */}
-      <svg className="mvs-canvas-under" style={{ width, height, overflow: svgStyle.overflow }} viewBox={svgViewBox} aria-hidden="true">
+      <svg
+        className="mvs-canvas-under"
+        style={{ width, height, overflow: svgStyle.overflow, '--k': ((width / (vw + pad * 2)) * vw) / iconPx } as CSSProperties}
+        viewBox={svgViewBox}
+        aria-hidden="true"
+      >
         {underArt}
       </svg>
       {glPlan?.map((p) =>
@@ -2972,8 +3009,11 @@ export function StudioCanvas({
         }}
         onPointerMoveCapture={(e) => {
           if (vt && !e.buttons) setEditHover(editAreaAt(e));
-          if (!picking || tool !== 'select' || e.buttons) return;
-          setHover(shapeUnder(e));
+          if (!picking || tool !== 'select' || e.buttons) return void onBoardHover?.(false);
+          const over = shapeUnder(e);
+          setHover(over);
+          const [x, y] = toSvg(e);
+          onBoardHover?.(over === null && !freeLayer && x >= vx && x <= vx + vw && y >= vy && y <= vy + vh);
         }}
         onPointerDown={onBackgroundDown}
         onPointerMove={onPointerMove}
@@ -2981,6 +3021,7 @@ export function StudioCanvas({
           setPenAim(null);
           setEditHover(null);
           setHover(null);
+          onBoardHover?.(false);
         }}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}

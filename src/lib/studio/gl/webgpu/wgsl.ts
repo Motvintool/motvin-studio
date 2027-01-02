@@ -420,13 +420,17 @@ struct VOut {
 }
 // How much of this pixel a line that far away covers.
 fn cover(d: f32) -> f32 { return clamp(u.line * 0.5 - abs(d) + 0.5, 0.0, 1.0); }
+// Zoomed out, lines too close to tell apart fade away (together they made the artboard a grey block), the fine ones first;
+// the artboard's edge stays. Same numbers as the open artboard's in icon-studio.css (.mvs-grid).
+fn fade(s: f32) -> vec2f { return clamp(vec2f(s / u.line - 3.0, 4.0 * s / u.line - 6.0) / vec2f(3.0, 6.0), vec2f(0.0), vec2f(1.0)); }
 // Lines every step across a side of this length: every fourth one is a strong one.
 fn lines(at: f32, len: f32, s: f32) -> vec2f {
   let n = floor(len / s + 0.5);
   let i = clamp(floor(at / s + 0.5), 0.0, n);
   let strong = clamp(floor(at / (4.0 * s) + 0.5), 0.0, floor(n / 4.0)) * 4.0;
   let thin = select(max(cover(at - (i + 1.0) * s) * step(i + 0.5, n), cover(at - (i - 1.0) * s) * step(0.5, i)), cover(at - i * s), i % 4.0 > 0.5);
-  return vec2f(thin, cover(at - strong * s));
+  let f = fade(s);
+  return vec2f(thin * f.x, mix(max(cover(at), cover(at - len)), cover(at - strong * s), f.y));
 }
 @fragment fn fs(v: VOut) -> @location(0) vec4f {
   let p = v.p.xy - v.box.xy;

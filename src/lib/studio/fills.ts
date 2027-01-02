@@ -146,13 +146,16 @@ export function stackStroke(source: string, id: number): string {
 export function setFillLayers(source: string, id: number, layers: { fill: string; opacity: number; hidden?: boolean }[]): string {
   const doc = parseSvg(source);
   const node = doc.nodes[id];
-  if (!node || !SHAPE_TAGS.has(node.tag) || !layers.length) return source;
+  const isRoot = !!node && node === doc.root;
+  if (!node || !(SHAPE_TAGS.has(node.tag) || isRoot) || !layers.length) return source;
+  // The artboard's one plain colour is its note, see-through or not; anything else of it is a stack.
+  if (isRoot && layers.length === 1 && flatColour(layers[0])) return applyEdits(source, [setAttrEdit(node, paintAttrOf(node), flatColour(layers[0])!)]);
   const one = (l: { fill: string; opacity: number; hidden?: boolean }, box?: Box) => {
     const m = layerMarkup(l, box);
     return l.hidden ? m.replace(' />', ' opacity="0" />') : m;
   };
   const p = patternOf(doc, node, 'fill');
-  if (layers.length === 1 && !p) {
+  if (layers.length === 1 && !p && !isRoot) {
     const [l] = layers;
     const edits: TextEdit[] = [setAttrEdit(node, 'fill', l.fill)];
     if (l.hidden || l.opacity < 1) edits.push(setAttrEdit(node, 'fill-opacity', l.hidden ? '0' : String(+l.opacity.toFixed(3))));
@@ -176,8 +179,8 @@ export function setFillLayers(source: string, id: number, layers: { fill: string
     `<pattern id="${pid}" patternContentUnits="objectBoundingBox" width="1" height="1">${layers.map((l) => one(l)).join('')}</pattern>`,
   );
   if (!defs) return source;
-  const edits: TextEdit[] = [defs, setAttrEdit(node, 'fill', `url(#${pid})`)];
-  const drop = removeAttrEdit(source, node, 'fill-opacity');
+  const edits: TextEdit[] = [defs, setAttrEdit(node, paintAttrOf(node), `url(#${pid})`)];
+  const drop = isRoot ? null : removeAttrEdit(source, node, 'fill-opacity');
   if (drop) edits.push(drop);
   return applyEdits(source, edits);
 }
@@ -222,13 +225,13 @@ export function removeFillLayer(source: string, shapeId: number, layerId: number
   }
   const keep = rest[0];
   const key = keyOf(node, prop);
+  // The artboard's last fill goes back to its note only when that can hold it (a gradient, a hidden one… stays a stack).
+  if (key !== prop && keep) return flatBoard(applyEdits(source, [replaceNodeEdit(doc.nodes[layerId], '')]));
   // (The artboard has no Fill left: its note goes.)
   const edits: TextEdit[] = [
-    key !== prop && !keep ? (removeAttrEdit(source, node, key) ?? setAttrEdit(node, key, 'none')) : setAttrEdit(node, key, keep ? keep.fill : 'none'),
+    key !== prop ? (removeAttrEdit(source, node, key) ?? setAttrEdit(node, key, 'none')) : setAttrEdit(node, key, keep ? keep.fill : 'none'),
   ];
-  if (key !== prop) {
-    // The artboard: no fill-opacity of its own (it would be every shape's); a hidden or see-through last fill goes as is.
-  } else if (keep?.hidden) edits.push(setAttrEdit(node, `${prop}-opacity`, '0'));
+  if (keep?.hidden) edits.push(setAttrEdit(node, `${prop}-opacity`, '0'));
   else if (keep && keep.opacity < 1) edits.push(setAttrEdit(node, `${prop}-opacity`, String(keep.opacity)));
   if (keep?.blend) edits.push(setAttrEdit(node, BLEND_ATTR[prop], keep.blend));
   // Only this pattern goes (and its <defs> if that empties), so no other node's id moves.
@@ -266,4 +269,96 @@ export function moveFillTo(source: string, layerId: number, to: number): string 
   if (from < 0 || order[from] === layerId) return source;
   const text = order.map((c) => source.slice(doc.nodes[c].start, doc.nodes[c].end)).join('');
   return applyEdits(source, [{ start: p.openEnd, end: p.closeStart, text }]);
+}
+
+/* ------------------------------------------------------ the artboard's Fill */
+
+const FILL_VAR = 'data-mvs-fill-var';
+const FILL_STYLE = 'data-mvs-fill-style';
+
+/** The artboard itself: its Fill is a note (every shape would inherit a `fill` on the <svg>). */
+export const isBoard = (n: SvgNode | undefined) => !!n && n.parent === null && n.tag === 'svg';
+
+/** A colour and its opacity as the one colour the artboard's note holds ("#rrggbbaa" when see-through), or null. */
+function flatColour(l: { fill: string; opacity: number; hidden?: boolean; blend?: string }): string | null {
+  if (l.hidden || l.blend || !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(l.fill)) return null;
+  const hex = l.fill.length === 4 ? `#${[...l.fill.slice(1)].map((c) => c + c).join('')}` : l.fill;
+  const a = Math.round(Math.max(0, Math.min(1, l.opacity)) * 255);
+  return a === 255 ? hex : hex + a.toString(16).padStart(2, '0');
+}
+
+/** The artboard's fills, bottom first, its one plain colour (or picture) too, which has no node of its own (id -1). */
+export function boardLayers(doc: SvgDoc): FillLayer[] {
+  const stack = fillLayers(doc, doc.root ?? undefined);
+  if (stack) return stack;
+  const v = doc.root ? attr(doc.root, paintAttrOf(doc.root))?.trim() : undefined;
+  if (!v || v === 'none') return [];
+  const see = /^(#[0-9a-f]{6})([0-9a-f]{2})$/i.exec(v);
+  return [{ id: -1, fill: see ? see[1] : v, opacity: see ? Math.round((parseInt(see[2], 16) / 255) * 100) / 100 : 1, hidden: false, blend: '' }];
+}
+
+/** The artboard's one colour (or picture) as a stack of one, so it can be a gradient, hidden, blended… */
+export function stackBoard(source: string): string {
+  const doc = parseSvg(source);
+  const root = doc.root;
+  const [l] = boardLayers(doc);
+  if (!root || !l || l.id >= 0) return source;
+  // (Always made as a stack: the note could hold this one.)
+  const made = addFillLayer(applyEdits(source, [setAttrEdit(root, paintAttrOf(root), l.fill)]), root.id);
+  const after = parseSvg(made);
+  const [own, added] = boardLayers(after);
+  if (!added) return source;
+  // Its variable goes with it: it's the colour's, not the whole stack's.
+  const bound = attr(root, FILL_VAR);
+  const out = applyEdits(made, [
+    replaceNodeEdit(after.nodes[added.id], ''),
+    ...(bound ? [setAttrEdit(after.nodes[own.id], FILL_VAR, bound)] : []),
+    ...(l.opacity < 1 ? [setAttrEdit(after.nodes[own.id], 'fill-opacity', String(l.opacity))] : []),
+  ]);
+  return bound ? applyEdits(out, [removeAttrEdit(out, parseSvg(out).root!, FILL_VAR)!]) : out;
+}
+
+/** The pattern (and its <defs> if that empties) an artboard's stack is in. */
+function dropStack(source: string, doc: SvgDoc): TextEdit[] {
+  const p = patternOf(doc, doc.root ?? undefined, 'fill');
+  if (!p) return [];
+  const defs = p.parent !== null ? doc.nodes[p.parent] : undefined;
+  return [defs?.tag === 'defs' && defs.children.length === 1 ? removeNodeEdit(source, defs) : replaceNodeEdit(p, '')];
+}
+
+/** A stack of one the note can hold (a plain colour, a whole picture) back in the note. */
+export function flatBoard(source: string): string {
+  const doc = parseSvg(source);
+  const root = doc.root;
+  const layers = fillLayers(doc, root ?? undefined);
+  if (!root || layers?.length !== 1) return source;
+  const [l] = layers;
+  const picture = l.fill.startsWith('url(#mvs-img-') && l.opacity >= 1 && !l.hidden && !l.blend;
+  const flat = picture ? l.fill : flatColour(l);
+  if (!flat) return source;
+  const bound = attr(doc.nodes[l.id], FILL_VAR);
+  return applyEdits(source, [setAttrEdit(root, paintAttrOf(root), flat), ...(bound ? [setAttrEdit(root, FILL_VAR, bound)] : []), ...dropStack(source, doc)]);
+}
+
+/** The artboard with no Fill (and none of its links). */
+export function emptyBoard(source: string): string {
+  const doc = parseSvg(source);
+  const root = doc.root;
+  if (!root) return source;
+  const notes = [paintAttrOf(root), FILL_VAR, FILL_STYLE].map((k) => removeAttrEdit(source, root, k)).filter((e): e is TextEdit => !!e);
+  return applyEdits(source, [...notes, ...dropStack(source, doc)]);
+}
+
+/** Changes one of the artboard's fills (by its place, bottom first) as a shape's fill is changed. */
+export function editBoardFill(source: string, at: number, fn: (source: string, layer: number) => string): string {
+  const s = stackBoard(source);
+  const l = boardLayers(parseSvg(s))[at];
+  return l && l.id >= 0 ? flatBoard(fn(s, l.id)) : source;
+}
+
+/** The eye for everything in the artboard's Fill (a style's row stands for all of it). */
+export function hideBoard(source: string, hidden: boolean): string {
+  let out = stackBoard(source);
+  for (const l of boardLayers(parseSvg(out))) out = setFillLayer(out, l.id, { hidden });
+  return flatBoard(out);
 }

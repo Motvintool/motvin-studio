@@ -32,6 +32,7 @@ import {
   arcPath,
 } from './shapes';
 import {
+  HOLDER_ATTR,
   appendToRootEdit,
   applyEdits,
   attr,
@@ -149,6 +150,8 @@ export function deleteNodes(source: string, ids: number[]): string {
     for (const id of [...gone]) {
       const parent = doc.nodes[id].parent === null ? null : doc.nodes[doc.nodes[id].parent!];
       if (!parent || parent === doc.root || parent.tag !== 'g' || gone.has(parent.id)) continue;
+      // (An artboard keeps its own effects when it's emptied, like a Figma frame.)
+      if (attr(parent, HOLDER_ATTR) !== undefined) continue;
       // Made copies (live effects, symbol copies) go with the last real shape of their group.
       if (parent.children.every((c) => gone.has(c) || attr(doc.nodes[c], 'data-mvs-made') !== undefined)) {
         gone.add(parent.id);
@@ -166,8 +169,11 @@ export function deleteNodes(source: string, ids: number[]): string {
   const merged: TextEdit[] = [];
   for (const r of ranges) {
     const last = merged[merged.length - 1];
-    if (last && r.start < last.end) last.end = Math.max(last.end, r.end);
-    else merged.push({ ...r });
+    if (last && r.start < last.end) {
+      last.end = Math.max(last.end, r.end);
+      // (It's more than one layer now: named as the first one's removal, only that one went.)
+      delete last.op;
+    } else merged.push({ ...r });
   }
   // Gradients and patterns only the deleted shapes used go too (a deleted mesh leaves nothing behind).
   return pruneDefs(applyEdits(source, merged));
@@ -239,7 +245,9 @@ function groupsAbove(doc: SvgDoc, id: number): SvgNode[] {
   const out: SvgNode[] = [];
   for (let p = doc.nodes[id]?.parent; p !== null && p !== undefined; p = doc.nodes[p].parent) {
     // An instance's drawing wrapper isn't a layer (Layers skips it too): a double-click goes straight to the layer in it.
-    if (doc.nodes[p].tag === 'g' && attr(doc.nodes[p], 'data-mvs-made') !== 'symbol') out.unshift(doc.nodes[p]);
+    // (Nor is the group that carries an artboard's own effects: see warp's HOLDER_ATTR.)
+    if (doc.nodes[p].tag === 'g' && attr(doc.nodes[p], 'data-mvs-made') !== 'symbol' && attr(doc.nodes[p], HOLDER_ATTR) === undefined)
+      out.unshift(doc.nodes[p]);
   }
   return out;
 }
@@ -299,6 +307,7 @@ export function siblingLayer(doc: SvgDoc, selectionIds: number[], back: boolean,
   if (!parent) return null;
   const list = parent.children
     .map((id) => doc.nodes[id])
+    .flatMap((n) => (attr(n, HOLDER_ATTR) !== undefined ? n.children.map((c) => doc.nodes[c]) : [n]))
     .filter((n) => SHAPE_TAGS.has(n.tag) || (n.tag === 'g' && shapesWithin(doc, n).length > 0))
     .reverse();
   if (!list.length) return null;
@@ -1142,7 +1151,11 @@ function layerItems(doc: SvgDoc, ids: number[]): { all: number[]; box: Box }[] {
   const picked = new Set(ids);
   const lifted = new Set(ids);
   for (const id of ids) {
-    for (let p = doc.nodes[id]?.parent ?? null; p !== null && doc.nodes[p].tag === 'g'; p = doc.nodes[p].parent) {
+    for (
+      let p = doc.nodes[id]?.parent ?? null;
+      p !== null && doc.nodes[p].tag === 'g' && attr(doc.nodes[p], HOLDER_ATTR) === undefined;
+      p = doc.nodes[p].parent
+    ) {
       const inside = shapesWithin(doc, doc.nodes[p]);
       if (!inside.length || !inside.every((s) => picked.has(s))) break;
       lifted.add(p);
@@ -1454,7 +1467,10 @@ export function reorderNodes(source: string, ids: number[], order: LayerOrder): 
   const markups = nodes.map((n) => source.slice(n.start, n.end));
   const edits: TextEdit[] = [];
   for (const parentId of new Set(nodes.map((n) => n.parent!))) {
-    const kids = doc.nodes[parentId].children;
+    const every = doc.nodes[parentId].children;
+    // (What isn't a layer, like an effect's filter, stays where it is: moved, it shifted the layers' ids and the pick was lost.)
+    const isLayer = (k: number) => !USED_TAGS.has(doc.nodes[k].tag) && [undefined, 'symbol'].includes(attr(doc.nodes[k], 'data-mvs-made'));
+    const kids = every.filter(isLayer);
     let next = [...kids];
     if (order === 'front') next = [...kids.filter((k) => !chosen.has(k)), ...kids.filter((k) => chosen.has(k))];
     else if (order === 'back') next = [...kids.filter((k) => chosen.has(k)), ...kids.filter((k) => !chosen.has(k))];
@@ -1464,8 +1480,10 @@ export function reorderNodes(source: string, ids: number[], order: LayerOrder): 
       for (let i = 1; i < next.length; i++) if (chosen.has(next[i]) && !chosen.has(next[i - 1])) [next[i], next[i - 1]] = [next[i - 1], next[i]];
     }
     if (next.every((k, i) => k === kids[i])) continue;
-    const first = doc.nodes[kids[0]];
-    const last = doc.nodes[kids[kids.length - 1]];
+    let at = 0;
+    next = every.map((k) => (isLayer(k) ? next[at++] : k));
+    const first = doc.nodes[every[0]];
+    const last = doc.nodes[every[every.length - 1]];
     const sep = `\n${indentOf(source, first)}`;
     edits.push({ start: first.start, end: last.end, text: next.map((k) => source.slice(doc.nodes[k].start, doc.nodes[k].end)).join(sep) });
   }
@@ -1504,7 +1522,8 @@ export function ungroupNodes(source: string, ids: number[]): EditResult {
     const n = doc.nodes[id];
     if (!n) continue;
     if (n.tag === 'g') groups.set(n.id, n);
-    else if (n.parent !== null && doc.nodes[n.parent].tag === 'g') groups.set(n.parent, doc.nodes[n.parent]);
+    else if (n.parent !== null && doc.nodes[n.parent].tag === 'g' && attr(doc.nodes[n.parent], HOLDER_ATTR) === undefined)
+      groups.set(n.parent, doc.nodes[n.parent]);
   }
   // Only the outermost groups (an inner one goes with its parent's contents).
   const list = outermost(doc, [...groups.keys()]).filter((g) => g.tag === 'g');

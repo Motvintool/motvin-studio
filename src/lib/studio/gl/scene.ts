@@ -652,7 +652,8 @@ function layerPaints(ctx: Ctx, child: SvgNode, style: Style, m: Matrix, alpha: n
   };
   const special = effects.length > 0 || masks.length > 0 || !!blend || !!seen;
   if (flat) {
-    const pic = flatPaints(ctx, child, next, cm, own, id);
+    // (It says what it's of, so it slides with its shapes in a drag.)
+    const pic = flatPaints(ctx, child, next, cm, own, id).map((p) => ({ ...p, path: inside }));
     return special || a < 1 ? layer(pic) : pic;
   }
   if (child.tag === 'g') {
@@ -874,6 +875,8 @@ function importedEffects(doc: SvgDoc, n: SvgNode, color?: (css: string) => Rgba 
       if (!x || !y) return null;
       const op = a.operator ?? 'over';
       if (op === 'in') out = { k: 'in', a: x, b: y };
+      // (A shadow with nothing under the layer's see-through parts, as Figma and this editor export it: drawn whole, like the editor's own.)
+      else if (op === 'out' && (a.in2 === 'hardAlpha' || a.in2 === 'SourceAlpha')) out = x;
       else if (op === 'over') out = { k: 'over', top: x, under: y };
       else if (op === 'arithmetic') {
         const [k1, k2, k3, k4] = ['k1', 'k2', 'k3', 'k4'].map((k) => parseFloat(a[k] ?? '0') || 0);
@@ -974,31 +977,23 @@ function importedEffects(doc: SvgDoc, n: SvgNode, color?: (css: string) => Rgba 
       return of ? [...of, { kind: 'matrix', values: x.v }] : null;
     }
     if (x.k === 'over') {
-      // The layer over its shadows (Figma's drop shadows: the bottom one first), or an inner shadow over the layer.
-      if (x.top.k === 'src' || (x.top.k === 'matrix' && isIdentityMatrix(x.top.v) && x.top.of.k === 'src')) {
-        const unders: CardEffect[] = [];
-        for (let u = x.under; ;) {
-          if (u.k === 'flood' && u.a === 0) break;
-          if (u.k === 'over') {
-            const s = shadow(u.top);
-            if (!s || s.kind !== 'soft') return null;
-            unders.unshift(s);
-            u = u.under;
-            continue;
-          }
-          const s = shadow(u);
-          if (!s || s.kind !== 'soft') return null;
-          unders.unshift(s);
-          break;
-        }
-        return unders;
-      }
+      // An inner shadow over the layer.
       const inner = shadow(x.top);
       if (inner?.kind === 'inner') {
         const of = read(x.under);
         return of ? [...of, inner] : null;
       }
-      return null;
+      // The layer, with what it has so far, over its shadows: the nearest first, each next one under it. (Figma's are
+      // all in one; the editor's own add one each time. Either way none of them leaves the layer to a picture.)
+      const top = x.top.k === 'matrix' && isIdentityMatrix(x.top.v) ? read(x.top.of) : read(x.top);
+      if (!top) return null;
+      const unders: CardEffect[] = [];
+      for (let u: FeSym | null = x.under; u && !(u.k === 'flood' && u.a === 0); u = u.k === 'over' ? u.under : null) {
+        const s = shadow(u.k === 'over' ? u.top : u);
+        if (!s || s.kind !== 'soft') return null;
+        unders.push(s);
+      }
+      return [...top, ...unders];
     }
     const s = shadow(x);
     return s && s.kind === 'inner' ? [s] : null;

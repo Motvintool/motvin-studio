@@ -101,6 +101,8 @@ import {
   unlinkChanged,
   type Variables,
   TEXT_PROPS,
+  duplicateVariable,
+  removeVariables,
   VAR_ATTR,
 } from '@/lib/studio/variables';
 import { VariablesManager, type VarTools } from './VariablesUI';
@@ -139,6 +141,8 @@ import { relinkLetters } from '@/lib/studio/letterColours';
 import { coloursIn } from '@/lib/studio/colour';
 import { ContrastBack, PageColours } from './ColourPicker';
 import { asFill, bringPaint, letterPaintEdit } from '@/lib/studio/letterPaint';
+import { boardArt, groupBoard, strokedShapes, withBorder } from '@/lib/studio/boardPaint';
+import { forDesignApps } from '@/lib/studio/designSvg';
 import { asLetterColour, splitColour } from '@/lib/studio/letterColours';
 import { behind, OtherTiles, VideoFrame } from './FillCard';
 import { refreshPatterns, tileCopy } from '@/lib/studio/madeFill';
@@ -201,6 +205,7 @@ import { lineOf, type BlurLine } from '@/lib/studio/backdrop';
 import { followEdit, sameIn, type Match } from '@/lib/studio/matching';
 import { BRUSH_ATTR } from '@/lib/studio/strokeStyle';
 import {
+  topLayerOf,
   nameOf,
   appendToRootEdit,
   insertAfterEdit,
@@ -220,7 +225,7 @@ import {
   type SvgDoc,
   type SvgNode,
 } from '@/lib/studio/svgDoc';
-import { fillLayers } from '@/lib/studio/fills';
+import { boardLayers, fillLayers } from '@/lib/studio/fills';
 import { convertToStroke, strokeTargets } from '@/lib/studio/centerline';
 import { prettifySvg, tidySvg } from '@/lib/studio/tidy';
 import {
@@ -285,7 +290,7 @@ function cropBase(source: string, id: number, layer: number | null = null, prop:
   return f && box ? { id, layer, prop, box, picture: picturePlacement(f, box) } : null;
 }
 import { roundTraced, traceImage, traceSize, type TraceOptions } from '@/lib/studio/trace';
-import { hasSvgText, textToLayers } from '@/lib/studio/svgText';
+import { fromElsewhere, textToLayers } from '@/lib/studio/svgText';
 import {
   addText,
   circlePath,
@@ -513,7 +518,7 @@ function variantBase(name: string): string {
 }
 
 /** The layer effects that, asked for the whole artboard, go on one group of everything (see `run`). */
-const WHOLE_FX = new Set(['live-soft', 'live-inner', 'live-blur', 'live-backdrop', 'live-glass', 'live-glow', 'live-grain', 'live-texture']);
+const WHOLE_FX = new Set(['live-add', 'live-soft', 'live-inner', 'live-blur', 'live-backdrop', 'live-glass', 'live-glow', 'live-grain', 'live-texture']);
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 const noSubscribe = () => () => {};
@@ -801,6 +806,17 @@ const TYPE_LINKS = Object.keys(TEXT_PROPS)
   .map((k) => `data-mvs-${k}-var`);
 
 /** The canvas's own colour as shown, when the page has none. */
+/** The colour Auto shows as on the canvas now. */
+const shownInk = () => {
+  const el = document.querySelector('svg.mvs-canvas');
+  const rgb =
+    el &&
+    getComputedStyle(el)
+      .color.match(/[\d.]+/g)
+      ?.slice(0, 3)
+      .map(Number);
+  return rgb?.length === 3 ? `#${rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}` : undefined;
+};
 const stageColour = () =>
   typeof document === 'undefined'
     ? '#ffffff'
@@ -840,6 +856,23 @@ function placedFrame(f: StudioFrame, front: boolean): PlacedFrame {
   return (both[front ? 1 : 0] ??= { ...f, ...iconSize(f.source), front });
 }
 
+/** How a copied effect starts on the clipboard. */
+const EFFECT_CLIP = 'motvin-effect:';
+
+/** A file's artboards as they open: instances saved before they had their main's effects as their own get them. */
+function framesAsOpened(file: StudioFileRef): StudioFrame[] {
+  const list = file.frames ?? [];
+  if (!list.some((f) => f.source.includes('data-mvs-instance'))) return list;
+  const masters: Masters = new Map();
+  for (const f of [...list, ...(file.pages ?? []).flatMap((p) => p.frames)]) for (const [k, v] of mastersIn(f)) if (!masters.has(k)) masters.set(k, v);
+  libraryMasters(file.libraries ?? [], masters);
+  if (![...masters.values()].some((m) => m.fx || m.inner.includes(LIVE_ATTR))) return list;
+  return list.map((f) => {
+    const source = f.source.includes('data-mvs-instance') ? refreshSymbols(f.source, masters) : f.source;
+    return source === f.source ? f : { ...f, source };
+  });
+}
+
 export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another computer's newer drawing came in: open that. */ onNewer?: () => void }) {
   const { theme, resolved: shade, setTheme } = useStudioTheme();
 
@@ -857,8 +890,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       document.removeEventListener('pointerout', out, true);
     };
   }, []);
+  const [first] = useState(() => framesAsOpened(file));
   const [source, setSource] = useState(() => {
-    return nameLayers(file.frames?.[0]?.source ?? file.source);
+    return nameLayers(first[0]?.source ?? file.source);
   });
   const [name, setName] = useState(() => {
     if (file.frames?.[0]?.name) return file.frames[0].name;
@@ -940,8 +974,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     };
   }, [logoPop]);
   const [frames, setFrames] = useState<StudioFrame[]>(() =>
-    file.frames?.length
-      ? file.frames.filter((f, i) => i === 0 || !isLeftText(f)).map((f, i) => (i === 0 ? f : hugged(f)))
+    first.length
+      ? first.filter((f, i) => i === 0 || !isLeftText(f)).map((f, i) => (i === 0 ? f : hugged(f)))
       : [{ id: newFrameId(), name, source, x: 0, y: 0 }],
   );
   const [activeId, setActiveId] = useState(() => frames[0].id);
@@ -1179,7 +1213,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   // The file as exported (Copy, Download, Code) follows a step behind while you drag: exported on every frame, a file
   // with a big photo lagged.
   const outDoc = useDeferredValue(doc);
-  const svgOut = useMemo(() => exportSvg(outDoc), [outDoc]);
+  const svgOut = useMemo(() => forDesignApps(exportSvg(outDoc)), [outDoc]);
 
   const shapeIds = useMemo(() => new Set(doc.shapes.map((n) => n.id)), [doc]);
   // Drop selected ids that no longer point at an element (after typing in the source).
@@ -1993,8 +2027,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           const ids = f?.free ? layerAt(f.source, el.getBoundingClientRect(), x, y) : null;
           if (!f || !ids) return [];
           const there = parseSvg(f.source);
-          let top = there.nodes[ids[0]];
-          while (top.parent !== null && there.nodes[top.parent].parent !== null) top = there.nodes[top.parent];
+          const top = topLayerOf(there, ids[0]) ?? there.nodes[ids[0]];
           return [{ id: f.id, ids, label: layerNames(there).get(top.id) ?? f.name }];
         }),
       }),
@@ -4212,6 +4245,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const gridStyleTools: GridStyleTools = {
     list: gridStyles,
     linked: gridStyles.find((s) => s.id === linkedGrid) ?? null,
+    canCreate: !!(doc.root && attr(doc.root, LAYOUT_ATTR)),
     onCreate: () => {
       const value = doc.root && attr(doc.root, LAYOUT_ATTR);
       if (!value) return;
@@ -4243,13 +4277,26 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
 
   const styleTools = useMemo<StyleTools>(() => {
     const ids = sel.ids;
+    // Nothing picked: the artboard's own Fill, every stroke in it, and the effects on everything together.
+    const board = !ids.length && !!doc.root;
+    const strokes = board ? strokedShapes(doc) : ids;
+    const art = board ? boardArt(doc) : ids;
+    const boardFills = board ? boardLayers(doc) : [];
     const textsIn = (d: SvgDoc) => ids.filter((id) => d.nodes[id] && textOf(d.nodes[id]));
     const texts = textsIn(doc);
     const textLinks = new Set(texts.map((id) => attr(doc.nodes[id], TEXT_STYLE_ATTR) ?? ''));
     const noFont = (e: unknown) => flash(fontProblem(e));
     /** The picked layers using a style (a text style's font is loaded first). */
     const used = (source: string, kind: StyleKind, style: AnyStyle, paint: Paint, font?: Awaited<ReturnType<typeof loadFont>>) => {
-      if (kind === 'effect') return applyEffectStyle(source, ids, style as EffectStyle);
+      if (kind === 'effect') {
+        const at = board ? groupBoard(source) : { source, ids };
+        return applyEffectStyle(at.source, at.ids, style as EffectStyle);
+      }
+      if (kind === 'colour' && board) {
+        if (paint === 'fill') return applyColourStyle(source, [0], style as ColourStyle, paint);
+        const lined = withBorder(source);
+        return applyColourStyle(lined, strokedShapes(parseSvg(lined)), style as ColourStyle, paint);
+      }
       // (A new fill for a whole text is for every letter, also the ones in other colours.)
       if (kind === 'colour') return applyColourStyle(paint === 'fill' ? oneColour(source, ids) : source, ids, style as ColourStyle, paint);
       // A text style takes the place of the type settings' variables, like Figma's (the words keep theirs).
@@ -4267,26 +4314,29 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       colours: styles.colour,
       texts: styles.text,
       effects: styles.effect,
-      fillStyle: ids.length ? colourStyleOf(doc, ids, 'fill') : null,
-      strokeStyle: ids.length ? colourStyleOf(doc, ids, 'stroke') : null,
+      fillStyle: colourStyleOf(doc, board ? [0] : ids, 'fill'),
+      strokeStyle: colourStyleOf(doc, strokes, 'stroke'),
       textStyle: textLinks.size === 1 ? [...textLinks][0] || null : null,
-      effectStyle: ids.length ? effectStyleOf(doc, ids) : null,
+      effectStyle: effectStyleOf(doc, art),
       hasSel: ids.length > 0,
       textPicked: texts.length > 0,
-      draft: (kind, paint = 'fill') => {
+      draft: (kind, asked) => {
+        const paint = asked ?? 'fill';
         const base = { id: newStyleId(), name: '' };
-        const n = ids.length ? doc.nodes[ids[0]] : undefined;
+        // (From the artboard's Fill only when that asks: a style made in Styles starts plain.)
+        const n = ids.length ? doc.nodes[ids[0]] : asked === 'stroke' ? doc.nodes[strokes[0]] : asked && boardFills.length ? doc.nodes[0] : undefined;
+        const look = n && board && paint === 'fill' ? (boardFills.length === 1 ? asFill(boardFills[0].fill) : undefined) : n;
         if (kind === 'text') {
           const t = texts.length ? textOf(doc.nodes[texts[0]]) : null;
           return { ...base, ...textStyleOf(t ?? { ...DEFAULT_TEXT, text: '', size: 16 }) };
         }
         if (kind === 'effect') {
-          const effects = styleEffectsOf(doc, ids);
+          const effects = styleEffectsOf(doc, art);
           return { ...base, effects: effects.length ? effects : [{ kind: 'soft', dx: 0, dy: 4, r: 2, color: '#000000', opacity: 0.25 }] };
         }
-        const pic = n && paint === 'fill' ? imageFillOf(doc, n) : null;
+        const pic = look && paint === 'fill' ? imageFillOf(doc, look) : null;
         if (pic) return { ...base, color: '#d9d9d9', picture: stylePictureOf(pic) };
-        const grad = n ? gradientOf(doc, n, paint) : null;
+        const grad = look ? gradientOf(doc, look, paint) : null;
         if (grad) return { ...base, color: grad.stops[0].color, gradient: { ...grad, stops: grad.stops.map((st) => ({ ...st, var: undefined })) } };
         // Several fills make a style with all of them, like Figma's.
         const fills = n && paint === 'fill' ? styleFillsOf(doc, n) : null;
@@ -4295,13 +4345,13 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           return { ...base, color: topFill(fills), ...(plain ? {} : { fills }) };
         }
         const own = n ? inherited(doc, n, paint) : undefined;
-        return { ...base, color: own && /^#[0-9a-f]{3,8}$/i.test(own) ? own.toLowerCase() : n ? '#000000' : '#d9d9d9' };
+        return { ...base, color: own && /^#[0-9a-f]{3,8}$/i.test(own) ? own.toLowerCase() : n && own !== 'none' ? '#000000' : '#d9d9d9' };
       },
       onCreate: (kind, style, use) => {
         void fontOf(kind, style)
           .then((font) => {
             setStyles(kind, [...stylesRef.current[kind], style]);
-            if (use && ids.length) {
+            if (use && (ids.length || board)) {
               // The same undo step: the new style and the layers now using it.
               joinStep.current = true;
               commit(used(sourceRef.current, kind, style, use === true ? 'fill' : use, font));
@@ -4342,19 +4392,19 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       },
       onApply: (kind, id, paint = 'fill') => {
         const style = stylesRef.current[kind].find((s) => s.id === id);
-        if (!style || !ids.length) return;
+        if (!style || !(ids.length || board)) return;
         void fontOf(kind, style)
           .then((font) => commit(used(sourceRef.current, kind, style, paint, font)))
           .catch(noFont);
       },
       onDetach: (kind, paint = 'fill') => {
-        if (!ids.length) return;
+        if (!(ids.length || board)) return;
         const src = sourceRef.current;
         commit(
           kind === 'effect'
-            ? applyEffectStyle(src, ids, null)
+            ? applyEffectStyle(src, art, null)
             : kind === 'colour'
-              ? detachColourStyle(src, ids, paint)
+              ? detachColourStyle(src, board ? (paint === 'fill' ? [0] : strokes) : ids, paint)
               : setAttrsOn(src, texts, { [TEXT_STYLE_ATTR]: null }),
         );
       },
@@ -4366,11 +4416,13 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           return [...new Set(d.nodes.filter((n) => names.some((k) => attr(n, k) === id)).flatMap((n) => (n.tag === 'g' ? shapesWithin(d, n) : [n.id])))];
         };
         const here = uses(sourceRef.current);
-        if (here.length) return setSelection({ ids: here, point: null });
+        // (Only the artboard's own Fill: the artboard.)
+        const pick = (at: number[]): Selection => (at.some((i) => i !== 0) ? { ids: at.filter((i) => i !== 0), point: null } : FRAME_SELECTION);
+        if (here.length) return setSelection(pick(here));
         const list = syncedFrames();
         const other = list.find((f) => uses(f.source).length);
         if (!other) return flash('No layers use this style');
-        loadFrame(other, list, { ids: uses(nameLayers(other.source)), point: null });
+        loadFrame(other, list, pick(uses(nameLayers(other.source))));
       },
       onReplacePicture: (id) => {
         stylePicFor.current = id;
@@ -4541,29 +4593,40 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     [brushes, setBrushes],
   );
 
+  const selectUsesRef = useRef<((id: string) => void) | null>(null);
   const varTools = useMemo<VarTools>(() => {
     const ids = sel.ids;
+    // Nothing picked: the artboard's own Fill, every stroke in it, and the effects on everything together.
+    const board = !ids.length && !!doc.root;
+    const of = (paint: PaintProp) => (!board ? ids : paint === 'fill' ? [0] : strokedShapes(parseSvg(sourceRef.current)));
+    const art = (d: SvgDoc) => (board ? boardArt(d) : ids);
+    /** The artboard's stroke with nothing drawn in it is its border. */
+    const ready = (paint: PaintProp) => (board && paint === 'stroke' ? withBorder(sourceRef.current) : sourceRef.current);
+    /** (A whole text takes a new fill in every letter; the artboard's Fill leaves the texts in it alone.) */
+    const plain = (src: string, at: number[], paint: PaintProp) => (paint === 'fill' && !at.includes(0) ? oneColour(src, at) : src);
     return {
       model: variables,
-      fillVar: ids.length ? boundVariable(doc, ids, 'fill') : null,
-      strokeVar: ids.length ? boundVariable(doc, ids, 'stroke') : null,
+      fillVar: boundVariable(doc, board ? [0] : ids, 'fill'),
+      strokeVar: boundVariable(doc, board ? strokedShapes(doc) : ids, 'stroke'),
       // The picked layer's modes (a group's own count), else the artboard's: chips show what's drawn.
       modes: ids.length && doc.nodes[ids[0]] ? modesAt(doc, doc.nodes[ids[0]]) : modesOf(source),
       onBind: (id, paint, only) => {
-        const at = only ?? ids;
+        const src = only ? sourceRef.current : ready(paint);
+        const at = only ?? (board && paint === 'stroke' ? strokedShapes(parseSvg(src)) : of(paint));
         if (!at.length) return;
-        commit(bindVariable(id && paint === 'fill' ? oneColour(sourceRef.current, at) : sourceRef.current, at, id, paint, varsRef.current));
+        commit(bindVariable(id ? plain(src, at, paint) : src, at, id, paint, varsRef.current));
       },
-      onDetach: (paint, only) => commit(detachVariable(sourceRef.current, only ?? ids, paint)),
+      onDetach: (paint, only) => commit(detachVariable(sourceRef.current, only ?? of(paint), paint)),
       onCreate: (paint, collection, name, colour, only) => {
-        const at = only ?? ids;
+        const src = only ? sourceRef.current : ready(paint);
+        const at = only ?? (board && paint === 'stroke' ? strokedShapes(parseSvg(src)) : of(paint));
         const made = addVariable(varsRef.current, colour, { collection, name });
         setVariables(made.model, null);
         // The same undo step: the new variable and the shapes now using it.
         if (at.length) {
-          const next = bindVariable(paint === 'fill' ? oneColour(sourceRef.current, at) : sourceRef.current, at, made.id, paint, made.model);
-          sourceRef.current = nameLayers(next);
-          setSource(sourceRef.current);
+          joinStep.current = true;
+          commit(bindVariable(plain(src, at, paint), at, made.id, paint, made.model));
+          joinStep.current = false;
         }
         flash(`Created variable “${name}”`);
         return made.id;
@@ -4581,11 +4644,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         commit(out);
       },
       effectVars: (() => {
-        const owner = ids.length ? liveGroupOf(doc, ids) : null;
+        const owner = liveGroupOf(doc, art(doc));
         return owner ? fxLinks(owner) : {};
       })(),
       onBindEffect: (index, id) => {
-        const owner = liveGroupOf(parseSvg(sourceRef.current), ids);
+        const now = parseSvg(sourceRef.current);
+        const owner = liveGroupOf(now, art(now));
         if (owner) commit(bindEffect(sourceRef.current, owner.id, index, id, varsRef.current));
       },
       nodeModes: (() => {
@@ -4614,6 +4678,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         return made.id;
       },
       onOpen: () => setVarsOpen(true),
+      onSelectUses: (id) => selectUsesRef.current?.(id),
+      onDuplicate: (id) => setVariables(duplicateVariable(varsRef.current, id).model),
+      onDelete: (id) => setVariables(removeVariables(varsRef.current, [id])),
       onSetMode: (collection, mode, nodeId) =>
         commit(nodeId === undefined ? setArtboardMode(sourceRef.current, collection, mode) : setNodeMode(sourceRef.current, nodeId, collection, mode)),
     };
@@ -4646,13 +4713,22 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         setVarsOpen(false);
         return setSelection({ ids: here, point: null });
       }
-      const other = list.find((f) => layersUsing(f.source, id).length);
+      const onBoard = (src: string) => boundVariable(parseSvg(src), [0], 'fill') === id;
+      if (onBoard(sourceRef.current)) {
+        setVarsOpen(false);
+        return setSelection(FRAME_SELECTION);
+      }
+      const other = list.find((f) => layersUsing(f.source, id).length || onBoard(f.source));
       if (!other) return flash('No layers use this variable');
       setVarsOpen(false);
-      loadFrame(other, list, { ids: layersUsing(nameLayers(other.source), id), point: null });
+      const at = layersUsing(nameLayers(other.source), id);
+      loadFrame(other, list, at.length ? { ids: at, point: null } : FRAME_SELECTION);
     },
     [syncedFrames, loadFrame, flash],
   );
+  useEffect(() => {
+    selectUsesRef.current = selectUses;
+  }, [selectUses]);
   const varUses = useMemo(
     () => (varsOpen ? variableUses(frames.map((f) => (f.id === activeId ? source : f.source))) : new Map<string, number>()),
     [varsOpen, frames, activeId, source],
@@ -4717,7 +4793,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     if (has(sourceRef.current)) {
       // (This instance has nothing of its own left: the main draws the same now.)
       const order = inst.nodes.filter((n) => attr(n, 'data-mvs-instance') !== undefined).indexOf(symbolOf(inst, sel.ids)!);
-      const next = pushToMain(sourceRef.current, mine.key, mine.inner);
+      const next = pushToMain(sourceRef.current, mine.key, mine.inner, mine.fx);
       const d = parseSvg(next);
       const g = d.nodes.filter((n) => attr(n, 'data-mvs-instance') !== undefined)[order];
       return commit(g ? resetInstance(next, shapesWithin(d, g), externalMasters()) : next);
@@ -4727,7 +4803,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const here = list.find((f) => f.id === activeRef.current);
     if (!home && libsRef.current.some((l) => l.components.some((c) => c.key === mine.key))) return flash('The main component is in a library. Change it there');
     if (!home || !here) return flash('Main component not found');
-    const source = pushToMain(home.source, mine.key, mine.inner);
+    const source = pushToMain(home.source, mine.key, mine.inner, mine.fx);
     const masters = mastersOf(source);
     record();
     const next = list.map((f) =>
@@ -5324,7 +5400,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const closeVideo = useCallback(() => setVideoFor(null), []);
   const gradStart = useRef<string | null>(null);
   const gradHandles = (() => {
-    const id = sel.ids[0];
+    // (Nothing picked: the artboard's own Fill, or the first stroke the artboard's Stroke shows.)
+    const id = sel.ids[0] ?? (paintEdit && doc.root ? (paintEdit.prop === 'fill' ? 0 : strokedShapes(doc)[0]) : undefined);
     const node = paintEdit && id !== undefined ? doc.nodes[id] : undefined;
     if (!paintEdit || !node) return null;
     const { prop, layer, letters } = paintEdit;
@@ -5336,7 +5413,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const paint = letters ? (own ? asFill(splitColour(own).hex) : node) : node;
     const at = layer === null ? paint : doc.nodes[fillLayers(doc, paint, letters ? 'fill' : prop)?.[layer]?.id ?? -1];
     const g = gradientOf(doc, at, layer === null ? prop : 'fill');
-    const b = g ? selectionBounds(doc, [id]) : null;
+    const b = g ? (id === 0 ? fillBox(node) : selectionBounds(doc, [id])) : null;
     if (!g || !b || !at) return null;
     // Letters outside the picked ones with the same gradient: theirs stays, so it changes once it's let go.
     const spread = !!letters && !!own && sharesPaint(node, own, textRange);
@@ -5344,7 +5421,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       gradStart.current ??= sourceRef.current;
       const start = gradStart.current;
       const change = (src: string, shape: number) => {
-        if (layer === null) return setGradient(src, letters ? [shape] : sel.ids, next, prop);
+        if (layer === null) return setGradient(src, letters ? [shape] : sel.ids.length ? sel.ids : strokedShapes(parseSvg(src)), next, prop);
         const d = parseSvg(src);
         const l = fillLayers(d, d.nodes[shape], letters ? 'fill' : prop)?.[layer];
         return l ? setGradient(src, [l.id], next) : src;
@@ -5453,16 +5530,11 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         // A layer effect on the whole artboard, like a Figma frame's: once, on everything together (one group named
         // Effects takes it), not one shadow per layer, so inner layers cast no shadows on the ones under them and the
         // export carries one filter.
+        const onBoard = o.all && !sel.ids.length && action.startsWith('live-');
         const wholeBoard = o.all && !sel.ids.length && WHOLE_FX.has(action);
-        if (wholeBoard && ids.length > 1) {
-          const grouped = groupNodes(src, ids);
-          const d = parseSvg(grouped.source);
-          const g = d.root?.children.map((id) => d.nodes[id]).find((n) => n?.tag === 'g' && grouped.select?.every((id) => shapesWithin(d, n).includes(id)));
-          if (g) {
-            src = setAttrsOn(grouped.source, [g.id], { [NAME_ATTR]: 'Effects' });
-            whole = parseSvg(src);
-            ids = [g.id];
-          }
+        if (wholeBoard) {
+          ({ source: src, ids } = groupBoard(src));
+          whole = parseSvg(src);
         }
         const sync = (r: { source: string; select?: number[] } | string) => Promise.resolve(typeof r === 'string' ? { source: r, select: ids } : r);
         /** Several layers each with effects of their own (no shared live group): a change goes on each of them, like Figma's. */
@@ -5525,6 +5597,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
               };
               return eachOwn(takeOff) ?? sync(takeOff(src, ids));
             }
+            case 'live-add':
+              return o.effect ? sync(addLive(src, ids, o.effect)) : null;
             case 'live-set':
               return o.effect ? (eachOwn((s, one) => setLiveAt(s, one, o.count ?? 0, o.effect!)) ?? sync(setLiveAt(src, ids, o.count ?? 0, o.effect))) : null;
             case 'live-move': {
@@ -5640,7 +5714,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
               : applyResult(result, o.join ?? null),
           )
           // The artboard stays picked after an effect on the whole of it, so its Effects rows are there to edit.
-          .then(() => wholeBoard && setSelection(FRAME_SELECTION))
+          .then(() => onBoard && setSelection(FRAME_SELECTION))
           .catch(() => flash('Could not do that here'));
       },
       onOffset: (by, corners, replace) =>
@@ -6466,7 +6540,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         flash('Opened');
       };
       // Text from another app becomes Motvin text (once its fonts are in).
-      if (hasSvgText(text)) void textToLayers(text.slice(start)).then(done);
+      if (fromElsewhere(text)) void textToLayers(text.slice(start)).then(done);
       else done(text.slice(start));
     },
     [commit, flash],
@@ -6489,7 +6563,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const svgs = await Promise.all(
         good.map(async (f) => {
           const text = f.text.slice(f.text.search(/<svg[\s>]/i));
-          return { name: slugName(f.name.replace(/\.svg$/i, '')), svg: hasSvgText(text) ? await textToLayers(text) : text };
+          return { name: slugName(f.name.replace(/\.svg$/i, '')), svg: fromElsewhere(text) ? await textToLayers(text) : text };
         }),
       );
       const list = syncedFrames();
@@ -6734,6 +6808,14 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     };
     const onCopy = (e: ClipboardEvent) => {
       if (typing(e) || window.getSelection()?.toString()) return;
+      // An effect's row in the panel: the effect itself, like Figma's.
+      const row = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-effect]');
+      if (row && e.clipboardData) {
+        e.preventDefault();
+        e.clipboardData.setData('text/plain', `${EFFECT_CLIP}${row.dataset.effect}`);
+        if (e.type === 'cut') logoToolsRef.current?.run('live-remove', { all: !selectionRef.current.ids.length, count: Number(row.dataset.effectAt) });
+        return;
+      }
       const text = copySelection();
       if (!text || !e.clipboardData) return;
       e.preventDefault();
@@ -6744,6 +6826,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const onPaste = (e: ClipboardEvent) => {
       if (typing(e) || !e.clipboardData) return;
       e.preventDefault();
+      const words = e.clipboardData.getData('text/plain');
+      if (words.startsWith(EFFECT_CLIP)) {
+        const [effect] = parseLive(words.slice(EFFECT_CLIP.length));
+        if (effect) logoToolsRef.current?.run('live-add', { all: !selectionRef.current.ids.length, effect });
+        return;
+      }
       // A copied picture (a screenshot, an image from the web) is placed to trace or draw over.
       const images = [...e.clipboardData.files].filter(isImageFile);
       if (images.length) {
@@ -8463,7 +8551,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           onSelect: () => copy(codeOf(pickedDoc(), f.value), `${f.label} copied`),
         })),
       },
-      { label: 'Copy as SVG', onSelect: () => copy(sel.ids.length ? croppedSvg().svg : pickedSvg(), 'SVG copied') },
+      { label: 'Copy as SVG', onSelect: () => copy(forDesignApps(sel.ids.length ? croppedSvg().svg : pickedSvg(), shownInk()), 'SVG copied') },
       { label: 'Copy as PNG', shortcut: `⇧${mod}C`, onSelect: copyPng },
       { kind: 'separator' },
       { label: 'Copy properties', shortcut: `⌥${mod}C`, onSelect: copyLook },
@@ -9440,8 +9528,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 // Several layers picked, this one among them: they all stay picked.
                 if (Number.isFinite(id) && !sel.ids.includes(id) && !picked.includes(activeId)) {
                   // Its top group, like a click's; only once inside that group, the layer itself.
-                  let top = doc.nodes[id];
-                  while (top && top.parent !== null && doc.nodes[top.parent].parent !== null) top = doc.nodes[top.parent];
+                  const top = topLayerOf(doc, id);
                   const all = top && top.id !== id ? shapesWithin(doc, top) : [id];
                   setSelection({ ids: all.some((x) => sel.ids.includes(x)) ? [id] : all, point: null });
                 }

@@ -681,6 +681,18 @@ export function removeNodeEdit(source: string, node: SvgNode): TextEdit {
   return { start, end, text: '', op: { kind: 'remove', id: node.id } };
 }
 
+/**
+ * The group that carries an artboard's own effects, like a Figma frame's: all that's drawn in the artboard goes in it,
+ * and it stays when it's empty. It's no layer: Layers, clicks and edits go straight to what's in it.
+ */
+export const HOLDER_ATTR = 'data-mvs-holder';
+/** The layer at the top of the artboard that a node is in (itself when it's one). */
+export function topLayerOf(doc: SvgDoc, id: number): SvgNode | undefined {
+  let n: SvgNode | undefined = doc.nodes[id];
+  while (n && n.parent !== null && doc.nodes[n.parent].parent !== null && attr(doc.nodes[n.parent], HOLDER_ATTR) === undefined) n = doc.nodes[n.parent];
+  return n;
+}
+
 /** Indentation of the line a node starts on. */
 export function indentOf(source: string, node: SvgNode): string {
   const lineStart = source.lastIndexOf('\n', node.start - 1) + 1;

@@ -6,6 +6,7 @@ import { INSTANCE_ATTR } from './symbols';
 import { TEXT_ATTR } from './text';
 import { MADE_ATTR } from './warp';
 import {
+  HOLDER_ATTR,
   applyEdits,
   attr,
   nameOf,
@@ -213,7 +214,7 @@ function scan(source: string): Scan {
       if (off && !hiddenAbove && !pointedAt(c) && attr(c, MADE_ATTR) === undefined) hidden.push(c);
       if (c.tag === 'g') {
         groups.push(c);
-        if (!c.children.length && attr(c, MADE_ATTR) === undefined && attr(c, INSTANCE_ATTR) === undefined) empty.push(c);
+        if (!c.children.length && attr(c, MADE_ATTR) === undefined && attr(c, INSTANCE_ATTR) === undefined && attr(c, HOLDER_ATTR) === undefined) empty.push(c);
         walk(c, hiddenAbove || off);
       } else {
         shapes.push(c);

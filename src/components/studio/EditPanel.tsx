@@ -51,7 +51,6 @@ import {
   type SvgNode,
 } from '@/lib/studio/svgDoc';
 import {
-  ColourPicker,
   ColourSwatch,
   DROPPER_ICON,
   HexField,
@@ -88,7 +87,22 @@ import {
   type ImageFill,
   type ImageMode,
 } from '@/lib/studio/imageFill';
-import { addFillLayer, BLEND_ATTR, fillLayers, moveFillLayer, moveFillTo, removeFillLayer, setFillLayer, type FillLayer } from '@/lib/studio/fills';
+import {
+  addFillLayer,
+  BLEND_ATTR,
+  boardLayers,
+  editBoardFill,
+  emptyBoard,
+  fillLayers,
+  hideBoard,
+  moveFillLayer,
+  moveFillTo,
+  removeFillLayer,
+  setFillLayer,
+  stackBoard,
+  type FillLayer,
+} from '@/lib/studio/fills';
+import { boardArt, strokedShapes, withBorder, withoutBorder } from '@/lib/studio/boardPaint';
 import { gradientOf, setGradient, setSpiky, spikyOf, type Gradient } from '@/lib/studio/logo';
 import { FontPicker, useFamily, useFonts } from './FontPicker';
 import { ALIGN_GLYPHS, Choices, LineHeight, SLIDERS, TypeSettings, type FamilyWeights } from './TypeSettings';
@@ -117,6 +131,7 @@ import type { Distort, Pathfinder } from '@/lib/studio/pathfx';
 import { BOOL_OFF_ATTR, boolGroupOf, paintTargetsOf } from '@/lib/studio/boolLive';
 import {
   LIVE_ATTR,
+  liveValue,
   liveGroupOf,
   parseLive,
   WARP_STYLES,
@@ -334,6 +349,7 @@ export type LogoAction =
   | 'grid'
   | 'warp'
   | 'live-set'
+  | 'live-add'
   | 'live-mirror-h'
   | 'live-mirror-v'
   | 'live-radial'
@@ -592,23 +608,26 @@ function EditTab({
   const [vx, vy, vw, vh] = viewBoxOf(doc);
   const unit = vw <= 64 ? 1 : vw / 24;
 
+  // The artboard's Stroke is every stroke in it.
+  const stroked = useMemo(() => (hasSel ? [] : strokedShapes(doc)), [doc, hasSel]);
+  const strokeIds = hasSel || !stroked.length ? targets : stroked;
   /** The value every target shares (inherited), or Mixed. */
   const shared = (name: string, fallback = ''): string => {
-    const values = new Set(targets.map((id) => inherited(doc, doc.nodes[id], name) ?? fallback));
+    const values = new Set((name.startsWith('stroke') ? strokeIds : targets).map((id) => inherited(doc, doc.nodes[id], name) ?? fallback));
     return values.size === 1 ? [...values][0] : MIXED;
   };
   const set = (updates: Record<string, string | null>, key: string | null = null) => apply((src) => setAttrsOn(src, targets, updates), key);
   /** A number field that can follow a variable (radius, stroke width, opacity), like Figma's: field or bound pill. */
-  const numSlot = (prop: NumberProp, label: string, field: ReactNode) =>
-    variables && hasSel ? (
+  const numSlot = (prop: NumberProp, label: string, field: ReactNode, ids = targets) =>
+    variables && ids.length ? (
       <VarSlot
         tools={variables}
         scope={NUMBER_SCOPE[prop]}
         value={prop === 'opacity' ? Math.round(numOr(shared('opacity', '1'), 1) * 100) : numOr(shared(prop, prop === 'rx' ? '0' : '1'), 0)}
-        bound={boundVariable(doc, targets, prop)}
+        bound={boundVariable(doc, ids, prop)}
         label={label}
-        onBind={(id) => variables.onBindProp(prop, id, targets)}
-        onDetach={() => variables.onBindProp(prop, null, targets)}
+        onBind={(id) => variables.onBindProp(prop, id, ids)}
+        onDetach={() => variables.onBindProp(prop, null, ids)}
       >
         {field}
       </VarSlot>
@@ -635,7 +654,7 @@ function EditTab({
   };
   /** A paint's variable hookup for its row and card: what it's bound to and the colour a new variable would take. */
   const varFor = (paint: VarPaint, ids: number[], colour: string, opacity: string) => {
-    if (!variables || !hasSel) return undefined;
+    if (!variables || !ids.length) return undefined;
     const keys = new Set(ids.map((id) => (doc.nodes[id] ? (attr(doc.nodes[id], VAR_ATTR[paint]) ?? '') : '')));
     const bound = keys.size === 1 ? [...keys][0] || null : null;
     const hex = /^#[0-9a-f]{3,8}$/i.test(colour) ? colour : '#000000';
@@ -656,12 +675,23 @@ function EditTab({
         updates,
       );
     }, key);
-  const setStroke = hasSel ? set : setEverywhere;
+  /** The artboard's: its last stroke taken off takes its border off too; with nothing drawn, one gives it a border. */
+  const setStroke = hasSel ? set : (updates: Record<string, string | null>, key: string | null = null) =>
+    doc.shapes.length ? setEverywhere(updates, key) : apply(withBorder, key);
+  /** Its colour and opacity: with filled shapes in the artboard too, only the stroked ones take them. */
+  const setStrokePaint = (updates: Record<string, string | null>, key: string | null = null) =>
+    hasSel
+      ? set(updates, key)
+      : updates.stroke === 'none'
+        ? apply((src) => withoutBorder(setAttrsOn(src, strokeIds, updates)), key)
+        : stroked.length === doc.shapes.length
+          ? setEverywhere(updates, key)
+          : apply((src) => setAttrsOn(src, strokeIds, updates), key);
   const colors = listColors(doc);
 
   // The live effects on the picked art (Figma's Effects section).
   // With nothing picked, the whole icon's: a live group holding all its layers.
-  const liveGroup = liveGroupOf(doc, hasSel ? selection.ids : (root?.children ?? []));
+  const liveGroup = liveGroupOf(doc, hasSel ? selection.ids : boardArt(doc));
   // Several layers each with effects of their own: the rows show when their lists are the same, and act on all of
   // them, like Figma's (different lists show nothing to edit).
   const ownLists = !liveGroup && hasSel && selection.ids.length > 1 ? selection.ids.map((id) => attr(doc.nodes[id], LIVE_ATTR) ?? '') : null;
@@ -721,10 +751,10 @@ function EditTab({
     return fills.every((f) => f) ? (fills as ImageFill[]) : null;
   })();
   const fillGrad = hasSel ? gradientOf(doc, doc.nodes[paintIds[0]], 'fill') : null;
-  const strokeGrad = hasSel ? gradientOf(doc, doc.nodes[paintIds[0]], 'stroke') : null;
+  const strokeGrad = hasSel || stroke !== MIXED ? gradientOf(doc, doc.nodes[hasSel ? paintIds[0] : strokeIds[0]], 'stroke') : null;
   // A pattern or a shader: what its row says.
   const fillMade = hasSel && fill !== MIXED ? madeText(doc, doc.nodes[paintIds[0]], 'fill') : null;
-  const strokeMade = hasSel && stroke !== MIXED ? madeText(doc, doc.nodes[paintIds[0]], 'stroke') : null;
+  const strokeMade = stroke !== MIXED ? madeText(doc, doc.nodes[hasSel ? paintIds[0] : strokeIds[0]], 'stroke') : null;
   // Opacity, blend and Visible are the layer's own, like Figma's: a group picked whole reads and changes its own,
   // not its shapes'.
   const fadeIds = hasSel ? pickedLayers(doc, selection.ids).map((n) => n.id) : targets;
@@ -820,7 +850,7 @@ function EditTab({
   const stepAlpha = (prop: 'fill' | 'stroke', by: number) =>
     apply(
       (src) =>
-        targets.reduce((s, id) => {
+        (prop === 'stroke' ? strokeIds : targets).reduce((s, id) => {
           const d = parseSvg(s);
           const own = numOr(inherited(d, d.nodes[id], `${prop}-opacity`) ?? '1', 1);
           const next = clamp(Math.round(own * 100) + by, 0, 100) / 100;
@@ -831,7 +861,7 @@ function EditTab({
   const paintChange =
     (prop: 'fill' | 'stroke'): PaintChange =>
     (n, key) =>
-      (prop === 'stroke' ? setStroke : set)(
+      (prop === 'stroke' ? setStrokePaint : set)(
         {
           ...(n.hex ? { [prop]: n.hex } : {}),
           ...(n.alpha !== undefined ? { [`${prop}-opacity`]: n.alpha < 1 ? String(Number(n.alpha.toFixed(3))) : null } : {}),
@@ -860,20 +890,23 @@ function EditTab({
     return wrap;
   };
   /** A shape's own fill or stroke: every kind Figma has, with its blend mode. */
+  const picked = looks;
   const paintBody = (prop: 'fill' | 'stroke', picture?: ReactNode) => {
     const colour = prop === 'fill' ? fill : stroke || 'currentColor';
+    // (The artboard's stroke: every stroked shape's.)
+    const looks = hasSel ? picked : strokeIds;
     const note = BLEND_ATTR[prop];
     const change = paintChange(prop);
     return (
       <FillBody
         // (Asked for a pattern's layer, then another shape was picked: that's over.)
-        key={paintIds.join()}
+        key={hasSel ? paintIds.join() : 'board'}
         doc={doc}
-        node={doc.nodes[looks[0]]}
+        node={colour === MIXED && !hasSel ? undefined : doc.nodes[looks[0]]}
         prop={prop}
         value={colour === MIXED ? null : colour}
         alpha={alphaOf(prop)}
-        auto={() => set({ [prop]: 'currentColor' })}
+        auto={() => (prop === 'stroke' ? setStrokePaint : set)({ [prop]: 'currentColor' })}
         onColour={(n, key) => {
           // A colour in place of a picture brings its opacity back.
           if (picture && n.hex) return apply((src) => setAttrsOn(src, paintIds, { [prop]: n.hex!, 'fill-opacity': null }));
@@ -882,11 +915,11 @@ function EditTab({
         edit={(fn, key) => apply((src) => fn(src, prop === 'fill' && picture ? paintIds : looks), key)}
         blend={attr(doc.nodes[looks[0]], note)}
         onBlend={(m) => apply((src) => setAttrsOn(src, looks, { [note]: m === 'normal' ? null : m }))}
-        onPicture={images && (() => (prop === 'stroke' ? images.onChoose(targets, undefined, undefined, prop) : images.onChoose(paintIds)))}
-        onVideo={images && (() => (prop === 'stroke' ? images.onVideo(targets, undefined, undefined, prop) : images.onVideo(paintIds)))}
+        onPicture={images && (() => (prop === 'stroke' ? images.onChoose(strokeIds, undefined, undefined, prop) : images.onChoose(paintIds)))}
+        onVideo={images && (() => (prop === 'stroke' ? images.onVideo(strokeIds, undefined, undefined, prop) : images.onVideo(paintIds)))}
         picture={picture}
         slot={stopSlot((g) => apply((src) => setGradient(src, looks, g, prop)))}
-        self={paintIds}
+        self={hasSel ? paintIds : []}
       />
     );
   };
@@ -933,6 +966,7 @@ function EditTab({
               onChange={(e) => setWidth(Number(e.target.value))}
             />
           </>,
+          strokeIds,
         )}
       </Row>
       {/* Where the stroke sits, like Figma's. An open line has no inside, so its stroke stays centred. */}
@@ -1089,6 +1123,7 @@ function EditTab({
       run: (at: number, fn: (src: string, layer: number, shape: number) => string, key: string | null) => void;
       drop: (at: number) => void;
     },
+    board = false,
   ) => {
     const title = prop === 'fill' ? 'Fill' : 'Stroke';
     const from = letters?.doc ?? doc;
@@ -1096,9 +1131,11 @@ function EditTab({
       <div className="mvs-fill-stack">
         {[...layers].reverse().map((l, i) => {
           const at = layers.length - 1 - i;
-          const node = from.nodes[l.id];
+          // (The artboard's one plain fill is its note: no node of its own until it's a stack.)
+          const bare = l.id < 0;
+          const node = bare ? asFill(l.fill) : from.nodes[l.id];
           const run = (fn: (src: string, layer: number) => string, key: string | null = null) =>
-            letters ? letters.run(at, fn, key) : apply((src) => fn(src, l.id), key);
+            letters ? letters.run(at, fn, key) : apply((src) => (board ? editBoardFill(src, at, fn) : fn(src, l.id)), key);
           const grad = gradientOf(from, node, 'fill');
           // A picture in the stack (Figma's image fill among several).
           const pic = imageFillOf(from, node);
@@ -1119,8 +1156,16 @@ function EditTab({
               edit={{ value: pic || grad || made ? null : l.fill, text, alpha: l.opacity, onChange: layerChange }}
               hidden={l.hidden}
               onToggle={() => run((src, id) => setFillLayer(src, id, { hidden: !l.hidden }))}
-              onRemove={() => (letters ? letters.drop(at) : apply((src) => removeFillLayer(src, one, l.id, prop)))}
-              vars={grad || pic || made || letters ? undefined : varFor('fill', [l.id], l.fill, String(l.opacity))}
+              onRemove={() => (letters ? letters.drop(at) : apply((src) => (bare ? emptyBoard(src) : removeFillLayer(src, one, l.id, prop))))}
+              vars={
+                board && layers.length === 1
+                  ? // The artboard's only fill is what its variable (or style) is on.
+                    varFor('fill', [!bare && attr(node, VAR_ATTR.fill) ? l.id : one], l.fill, String(l.opacity))
+                  : grad || pic || made || letters
+                    ? undefined
+                    : varFor('fill', [l.id], l.fill, String(l.opacity))
+              }
+              styles={board && layers.length === 1 ? styles : undefined}
               order={{
                 up: i > 0 ? () => run((src, id) => moveFillLayer(src, id, 1)) : null,
                 down: at > 0 ? () => run((src, id) => moveFillLayer(src, id, -1)) : null,
@@ -1136,29 +1181,33 @@ function EditTab({
                 node={node}
                 value={l.fill}
                 alpha={l.opacity}
-                auto={() => layerChange({ hex: 'currentColor' }, null)}
+                auto={board ? undefined : () => layerChange({ hex: 'currentColor' }, null)}
                 onColour={layerChange}
                 edit={(fn, key) => run((src, id) => fn(src, [id]), key && `${i}:${key}`)}
                 blend={l.blend}
                 onBlend={(m) => run((src, id) => setFillLayer(src, id, { blend: m }))}
-                onPicture={images && (() => (letters ? images.onChoose(one, letters.paint, at) : images.onChoose(l.id)))}
-                onVideo={images && (() => (letters ? images.onVideo(one, letters.paint, at) : images.onVideo(l.id)))}
+                onPicture={images && (() => (letters ? images.onChoose(one, letters.paint, at) : images.onChoose(bare ? one : l.id)))}
+                onVideo={images && (() => (letters ? images.onVideo(one, letters.paint, at) : images.onVideo(bare ? one : l.id)))}
                 picture={
                   pic && (
                     <ImageSettings
                       fill={pic}
-                      onChange={(change, key) => run((src, id) => updateImageFill(src, id, change), key ?? null)}
+                      onChange={(change, key) =>
+                        bare
+                          ? apply((src) => updateImageFill(src, one, change), key ?? null)
+                          : run((src, id) => updateImageFill(src, id, change), key ?? null)
+                      }
                       tools={letters ? undefined : images}
                       onReplace={letters && images ? () => images.onChoose(one, letters.paint, at) : undefined}
-                      id={l.id}
+                      id={bare ? one : l.id}
                       inStack
                       frame={one === root?.id}
-                      crop={{ id: one, layer: at, prop }}
+                      crop={{ id: one, layer: bare ? null : at, prop }}
                     />
                   )
                 }
                 slot={stopSlot((g) => run((src, id) => setGradient(src, [id], g)))}
-                self={[one]}
+                self={board ? [] : [one]}
               />
               {prop === 'stroke' && strokeShape}
             </PaintLayer>
@@ -1176,7 +1225,7 @@ function EditTab({
     hasStroke && one !== null ? (
       <AddRemove kind="add" label="Add stroke" onClick={() => apply((src) => addFillLayer(src, one, 'stroke'))} />
     ) : hasStroke ? (
-      <AddRemove kind="remove" label="Remove stroke" onClick={() => setStroke({ stroke: 'none' })} />
+      <AddRemove kind="remove" label="Remove stroke" onClick={() => (hasSel ? set : setStrokePaint)({ stroke: 'none' })} />
     ) : (
       <AddRemove
         kind="add"
@@ -1430,23 +1479,26 @@ function EditTab({
   })();
 
   // A paint that follows a colour style shows the style in its place, like Figma's (its card opens on Libraries).
-  const styleOn = (id: string | null | undefined) => (hasSel && id ? styles?.colours.find((c) => c.id === id) : undefined);
+  const styleOn = (id: string | null | undefined) => (id ? styles?.colours.find((c) => c.id === id) : undefined);
   const fillLinked = styleOn(styles?.fillStyle);
   const strokeLinked = styleOn(styles?.strokeStyle);
   const linkedRow = (paint: 'fill' | 'stroke') => {
     const style = paint === 'fill' ? fillLinked : strokeLinked;
     if (!style || !styles) return null;
     const op = `${paint}-opacity`;
+    const board = paint === 'fill' && !hasSel;
+    const off = board ? boardLayers(doc).every((l) => l.hidden) : shared(op, '1') === '0';
+    const put = paint === 'stroke' ? setStrokePaint : set;
     return (
       <PaintLayer
         title={paint === 'fill' ? 'Fill' : 'Stroke'}
         chip={styleSwatch(style)}
         text={leafOf(style.name)}
         meta={paint === 'stroke' ? (mixedWidth ? 'Mixed' : `${round2(numOr(shared('stroke-width', '1'), 1))} px`) : undefined}
-        hidden={shared(op, '1') === '0'}
-        onToggle={() => set({ [op]: shared(op, '1') === '0' ? null : '0' })}
-        onRemove={() => set({ [paint]: 'none', [op]: null, [`data-mvs-${paint}-style`]: null })}
-        vars={varFor(paint, targets, style.color, '1')}
+        hidden={off}
+        onToggle={() => (board ? apply((src) => hideBoard(src, !off)) : put({ [op]: off ? null : '0' }))}
+        onRemove={() => (board ? apply(emptyBoard) : put({ [paint]: 'none', [op]: null, [`data-mvs-${paint}-style`]: null }))}
+        vars={varFor(paint, paint === 'stroke' ? strokeIds : targets, style.color, '1')}
         styles={styles}
         linked={style.id}
       >
@@ -1464,7 +1516,7 @@ function EditTab({
         <Section
           title="Stroke"
           action={
-            variables && hasSel ? (
+            variables ? (
               <span className="mvs-side-acts">
                 <ApplyVarButton tools={variables} paint="stroke" styles={styles} />
                 {strokeAction()}
@@ -1479,7 +1531,7 @@ function EditTab({
           {!strokeLinked && hasStroke && !strokeLayers && (
             <PaintLayer
               title="Stroke"
-              chip={strokeMade ? paintPicture(doc, stroke, boxOf(paintIds[0])) : paintChip(stroke || 'currentColor', strokeGrad)}
+              chip={strokeMade ? paintPicture(doc, stroke, boxOf(hasSel ? paintIds[0] : strokeIds[0])) : paintChip(stroke || 'currentColor', strokeGrad)}
               text={strokeMade ?? paintText(stroke || 'currentColor', strokeGrad)}
               edit={{
                 value: strokeGrad || strokeMade || stroke === MIXED ? null : stroke || 'currentColor',
@@ -1491,12 +1543,12 @@ function EditTab({
               }}
               meta={mixedWidth ? 'Mixed' : `${round2(numOr(shared('stroke-width', '1'), 1))} px`}
               hidden={shared('stroke-opacity', '1') === '0'}
-              onToggle={() => setStroke(eyeToggle('stroke-opacity'))}
-              onRemove={() => setStroke({ stroke: 'none', 'stroke-opacity': null, [VAR_ATTR.stroke]: null })}
-              vars={varFor('stroke', targets, stroke, shared('stroke-opacity', '1'))}
-              styles={hasSel ? styles : undefined}
+              onToggle={() => setStrokePaint(eyeToggle('stroke-opacity'))}
+              onRemove={() => setStrokePaint({ stroke: 'none', 'stroke-opacity': null, [VAR_ATTR.stroke]: null })}
+              vars={varFor('stroke', strokeIds, stroke, shared('stroke-opacity', '1'))}
+              styles={styles}
             >
-              {hasSel && paintBody('stroke')}
+              {paintBody('stroke')}
               {strokeShape}
             </PaintLayer>
           )}
@@ -1958,57 +2010,31 @@ function EditTab({
       {!hasSel &&
         root &&
         (() => {
-          // The artboard's own Fill, like a Figma frame's: a colour or a picture behind the art, exported with it.
-          const ff = attr(root, FRAME_FILL);
-          const pic = imageFillOf(doc, root);
-          // Several fills, like a Figma frame's: a stack, bottom first.
-          const stack = fillLayers(doc, root);
-          const clear = () => apply((src) => setAttrsOn(src, [root.id], { [FRAME_FILL]: null }));
+          // The artboard's own Fill, like a Figma frame's: every kind a shape's has, behind the art and exported with it.
+          const fills = boardLayers(doc);
+          const add = (
+            <AddRemove
+              kind="add"
+              label="Add fill"
+              onClick={() => apply((src) => (fills.length ? addFillLayer(stackBoard(src), root.id) : setAttrsOn(src, [root.id], { [FRAME_FILL]: '#FFFFFF' })))}
+            />
+          );
           return (
             <Section
               title="Fill"
               action={
-                <AddRemove
-                  kind="add"
-                  label="Add fill"
-                  onClick={() => apply((src) => (ff ? addFillLayer(src, root.id) : setAttrsOn(src, [root.id], { [FRAME_FILL]: '#FFFFFF' })))}
-                />
+                variables ? (
+                  <span className="mvs-side-acts">
+                    <ApplyVarButton tools={variables} paint="fill" styles={styles} />
+                    {add}
+                  </span>
+                ) : (
+                  add
+                )
               }
             >
-              {stack ? (
-                layerRows('fill', stack, root.id)
-              ) : pic ? (
-                <PaintLayer
-                  title="Image"
-                  chip={`center / cover no-repeat url("${pic.href}")`}
-                  text="Image"
-                  meta={IMAGE_MODE_LABEL[pic.mode]}
-                  hidden={false}
-                  onToggle={clear}
-                  onRemove={clear}
-                >
-                  <ImageSettings
-                    fill={pic}
-                    onChange={(change, key) => apply((src) => updateImageFill(src, root.id, change), key)}
-                    tools={images}
-                    id={root.id}
-                    frame
-                    onType={() => apply((src) => setAttrsOn(src, [root.id], { [FRAME_FILL]: '#FFFFFF' }))}
-                  />
-                </PaintLayer>
-              ) : ff ? (
-                <PaintLayer title="Fill" chip={ff} text={ff} hidden={false} onToggle={clear} onRemove={clear}>
-                  <PaintTypes
-                    value="solid"
-                    kinds={images ? ['solid', 'image', 'video'] : ['solid']}
-                    onChange={(v) => (v === 'image' ? images?.onChoose(root.id) : v === 'video' && images?.onVideo(root.id))}
-                  />
-                  <ColourPicker
-                    value={ff}
-                    onChange={(n, key) => n.hex && apply((src) => setAttrsOn(src, [root.id], { [FRAME_FILL]: n.hex! }), key && `frame-fill-${key}`)}
-                  />
-                </PaintLayer>
-              ) : null}
+              {linkedRow('fill')}
+              {!fillLinked && fills.length > 0 && layerRows('fill', fills, root.id, undefined, true)}
             </Section>
           );
         })()}
@@ -2278,12 +2304,12 @@ function EditTab({
           px={effectPx(doc)}
           all={!hasSel}
           vars={variables}
-          styles={hasSel ? styles : undefined}
+          styles={styles}
           size={fxSize}
         />
       )}
 
-      {!hasSel && styles && <StylesSection tools={styles} />}
+      {!hasSel && styles && <StylesSection tools={styles} grids={gridStyles} />}
       {!hasSel && root && (
         <LayoutGridSection
           list={parseLayout(attr(root, LAYOUT_ATTR))}
@@ -2339,7 +2365,7 @@ function EditTab({
             {/* (A mask layer is used, not drawn: it has nothing to show or hide.) */}
             {!onlyMask && (
               <Row label="Visible">
-                {variables && hasSel && !boolWhole && !boolParts ? (
+                {variables && !boolWhole && !boolParts ? (
                   <VarSlot
                     tools={variables}
                     scope="visible"
@@ -5739,6 +5765,7 @@ function PaintLayer({
                 paint={vars.paint}
                 modes={vars.tools.modes}
                 current={vars.bound}
+                tools={vars.tools}
                 styles={styles && { list: styles.colours, current: linked ?? null, onPick: (id) => styles.onApply('colour', id, vars.paint), tools: styles }}
                 onPick={(id) => vars.tools.onBind(id, vars.paint, vars.ids)}
                 onEdit={() => {
@@ -5757,7 +5784,7 @@ function PaintLayer({
           model={vars.tools.model}
           colour={vars.colour}
           at={creating}
-          onVariable={(collection, name) => vars.tools.onCreate(vars.paint, collection, name, vars.colour, vars.ids)}
+          onVariable={(collection, name, colour) => vars.tools.onCreate(vars.paint, collection, name, colour, vars.ids)}
           styleForm={
             styles && (
               <StyleForm
@@ -5861,7 +5888,7 @@ export function AppliedEffects({
   const picked = at >= 0 ? applied[at] : null;
   // An effect's colour can follow a colour variable, like Figma's effect colour.
   const slot = (field: ReactNode) =>
-    vars && !all ? (
+    vars ? (
       <VarSlot
         tools={vars}
         scope="effect"
@@ -5947,6 +5974,16 @@ export function AppliedEffects({
                     className={`mvs-fx-field${i === at ? ' is-open' : ''}`}
                     aria-haspopup="dialog"
                     aria-expanded={i === at}
+                    // ⌘C, ⌘X and ⌘D on a picked row are for the effect, like Figma's; ⌘V then gives it to another layer.
+                    data-effect={liveValue([e])}
+                    data-effect-at={i}
+                    onKeyDown={(ev) => {
+                      if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== 'd') return;
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      setOpen(null);
+                      tools.run('live-add', { all, effect: e });
+                    }}
                     onClick={(ev) => openAt(i, ev.currentTarget)}
                   >
                     <FxIcon name={fxIconOf(e)} />

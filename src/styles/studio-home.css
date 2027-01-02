@@ -63,7 +63,6 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-btn--danger:hover:not(:disabled) { background: #bf3030; }
 .sth-btn--danger-soft { background: var(--st-danger-soft); box-shadow: none; color: var(--st-danger) !important; }
 .sth-btn--danger-soft:hover:not(:disabled) { background: var(--st-danger-soft2); }
-.sth-btn--lg { height: 44px; padding: 0 20px; border-radius: 12px; font-size: 15px; }
 .sth-icon-btn {
   display: grid;
   place-items: center;
@@ -517,19 +516,17 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 }
 
 /* ------------------------------------------------------------------- gate */
-.sth-gate { display: grid; place-items: center; min-height: 100vh; padding: 24px; background: var(--st-surface); }
+.sth-gate { box-sizing: border-box; display: grid; place-items: center; min-height: 100vh; padding: 24px; background: var(--st-surface); }
 /* Waiting for the page to load or the sign-in to come back: a small spinner, never an empty
    screen. Drawn by CSS, so it shows before the page's code has loaded; a quick load never sees it. */
 .sth-gate[aria-busy='true']::after { content: ''; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--st-edge-strong); border-top-color: var(--st-muted); opacity: 0; animation: sth-gate-in 160ms 400ms ease forwards, sth-gate-spin 800ms linear infinite; }
 @keyframes sth-gate-in { to { opacity: 1; } }
 @keyframes sth-gate-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .sth-gate[aria-busy='true']::after { animation: sth-gate-in 160ms 400ms ease forwards; } }
-.sth-gate-card { display: flex; flex-direction: column; align-items: center; width: min(440px, 100%); padding: 40px 32px 32px; border-radius: 20px; background: var(--st-surface); box-shadow: 0 0 0 1px var(--sth-edge), 0 24px 64px rgba(var(--st-shadow-rgb), calc(0.08 * var(--st-shadow-k))); text-align: center; }
-.sth-gate-card h1 { margin: 16px 0 8px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
-.sth-gate-card p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--st-text-2); }
-.sth-gate-actions { display: flex; flex-direction: column; gap: 10px; width: 100%; margin-top: 24px; }
-.sth-gate-link { margin-top: 18px; font-size: 13px; font-weight: 500; color: var(--sth-muted); text-decoration: underline; text-underline-offset: 3px; }
-.sth-gate-link:hover { color: var(--sth-ink); }
+.sth-gate-card { width: min(360px, 100%); text-align: center; }
+.sth-gate-card h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+.sth-gate-card p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--sth-muted); text-wrap: balance; }
+.sth-gate-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 20px; }
 
 /* ---------------------------------------------------------------- skeleton
    The files page while it loads: its own layout, with grey bars for the words and shimmering cards. */

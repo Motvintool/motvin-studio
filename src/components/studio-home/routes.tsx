@@ -213,12 +213,12 @@ function FileLoader({ owner, id }: { owner: string; id: string }) {
       <div className="sth-gate">
         <div className="sth-gate-card">
           <h1>{state === 'missing' ? 'File not found' : 'This file isn’t on this computer yet'}</h1>
-          <p>{state === 'missing' ? 'It may be in Trash, saved in another browser, or belong to another account.' : state.cant}</p>
+          <p>{state === 'missing' ? 'It may be in Trash, another browser or another account.' : state.cant}</p>
           <div className="sth-gate-actions">
             {state !== 'missing' && (
               <button
                 type="button"
-                className="sth-btn sth-btn--primary sth-btn--lg"
+                className="sth-btn sth-btn--primary"
                 onClick={() => {
                   setState('arriving');
                   setTick((n) => n + 1);
@@ -227,8 +227,8 @@ function FileLoader({ owner, id }: { owner: string; id: string }) {
                 Try again
               </button>
             )}
-            <Link href="/studio" className={`sth-btn sth-btn--lg ${state === 'missing' ? 'sth-btn--primary' : 'sth-btn--soft'}`}>
-              Go to my files
+            <Link href="/studio" className="sth-btn sth-btn--soft">
+              Back to files
             </Link>
           </div>
         </div>
