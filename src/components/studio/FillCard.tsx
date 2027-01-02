@@ -367,11 +367,22 @@ export function GradientSettings({
 }
 
 /** A whole gradient to edit (a colour style's). */
-export function GradientEditor({ grad, onChange, onSolid }: { grad: Gradient; onChange: (g: Gradient) => void; onSolid: () => void }) {
+export function GradientEditor({
+  grad,
+  onChange,
+  onSolid,
+  slot,
+}: {
+  grad: Gradient;
+  onChange: (g: Gradient) => void;
+  onSolid: () => void;
+  /** Wraps a stop's colour (to link it to a variable). */
+  slot?: (index: number, field: ReactNode) => ReactNode;
+}) {
   return (
     <>
       <PaintTypes value="gradient" kinds={['solid', 'gradient']} onChange={(v) => v === 'solid' && onSolid()} />
-      <GradientSettings grad={grad} onChange={(g) => onChange(g)} />
+      <GradientSettings grad={grad} onChange={(g) => onChange(g)} slot={slot} />
     </>
   );
 }

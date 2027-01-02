@@ -20,6 +20,7 @@ import type { ColourStyle } from '@/lib/studio/styles';
 import { resolveValue, typeOf, type Variables } from '@/lib/studio/variables';
 import { thumbOf, Tile } from './ComponentPicker';
 import { Section } from './EditPanel';
+import { ContextMenu } from './MenuBar';
 
 const PAGE = 20;
 const count = (n: number, one: string) => (n ? `${n} ${one}${n === 1 ? '' : 's'}` : '');
@@ -274,6 +275,7 @@ export function LibrariesPanel({
   used,
   fresh,
   onUse,
+  onSwap,
   onUpdate,
   onDone,
   onClose,
@@ -288,10 +290,13 @@ export function LibrariesPanel({
   fresh: Library[];
   /** The libraries this file uses from now on. */
   onUse: (list: Library[]) => void;
+  /** Swap library: the same things, by name, from another one. */
+  onSwap: (from: string, to: Library) => void;
   onUpdate: (list: Library[]) => void;
   onDone: (message: string) => void;
   onClose: () => void;
 }) {
+  const [swap, setSwap] = useState<{ x: number; y: number; from: string } | null>(null);
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(PAGE);
   const [found, setFound] = useState<{ items: LibraryInfo[]; total: number } | null>(null);
@@ -475,6 +480,17 @@ export function LibrariesPanel({
             Update all {fresh.length}
           </button>
         )}
+        <ContextMenu
+          at={swap}
+          items={rows
+            .filter((r) => r.info.id !== swap?.from)
+            .map((r) => ({
+              label: r.info.name,
+              onSelect: () =>
+                void getLibraries(owner, [r.info.id]).then(([lib]) => (lib && swap ? onSwap(swap.from, lib) : onDone('That library could not be opened'))),
+            }))}
+          onClose={() => setSwap(null)}
+        />
         <div className="mvs-lib-list">
           {rows.map(({ info: i, on }) => {
             const next = fresh.find((l) => l.id === i.id);
@@ -493,6 +509,20 @@ export function LibrariesPanel({
                   {next && (
                     <button type="button" className="mvs-side-btn mvs-side-btn--primary" onClick={() => onUpdate([next])}>
                       Update
+                    </button>
+                  )}
+                  {on && rows.length > 1 && (
+                    <button
+                      type="button"
+                      className="mvs-side-btn"
+                      aria-haspopup="menu"
+                      title="Use another library’s components, styles and variables of the same names"
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setSwap(swap ? null : { x: r.left, y: r.bottom + 4, from: i.id });
+                      }}
+                    >
+                      Swap
                     </button>
                   )}
                   <button type="button" className="mvs-side-btn" onClick={() => (on ? onUse(used.filter((u) => u.id !== i.id)) : void add(i.id))}>

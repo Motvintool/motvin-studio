@@ -415,21 +415,19 @@ export function TypeSettings({
           onPick={(v) => onChange({ trim: v === 'cap' })}
         />
       </SetRow>
-      {!inStyle && (
-        <SetRow label="List style" off={!!t.onPath} title={t.onPath ? 'Not on a path' : undefined}>
-          <Choices
-            label="List style"
-            value={list}
-            items={[
-              { v: 'none', label: 'No list', show: dash, look: { patch: { list: undefined }, sample: 'One\nTwo\nThree', wide: true } },
-              { v: 'bullet', label: 'Bulleted list', show: <G><path d="M10 6h10M10 12h10M10 18h10M5 6h.01M5 12h.01M5 18h.01" /></G>, look: { patch: { list: 'bullet' }, sample: 'One\nTwo\nThree', wide: true } }, // prettier-ignore
-              { v: 'number', label: 'Numbered list', show: <G><path d="M11 6h9M11 12h9M11 18h9M4.5 5 6 4v5M4.3 14.7c.3-1.5 2.7-1.3 2.5.2-.1.9-1.6 1.8-2.5 3.1h2.7" /></G>, look: { patch: { list: 'number' }, sample: 'One\nTwo\nThree', wide: true } }, // prettier-ignore
-            ]}
-            onLook={setLook}
-            onPick={(v) => onChange({ list: v === 'none' ? undefined : (v as 'bullet') })}
-          />
-        </SetRow>
-      )}
+      <SetRow label="List style" off={!!t.onPath} title={t.onPath ? 'Not on a path' : undefined}>
+        <Choices
+          label="List style"
+          value={list}
+          items={[
+            { v: 'none', label: 'No list', show: dash, look: { patch: { list: undefined }, sample: 'One\nTwo\nThree', wide: true } },
+            { v: 'bullet', label: 'Bulleted list', show: <G><path d="M10 6h10M10 12h10M10 18h10M5 6h.01M5 12h.01M5 18h.01" /></G>, look: { patch: { list: 'bullet' }, sample: 'One\nTwo\nThree', wide: true } }, // prettier-ignore
+            { v: 'number', label: 'Numbered list', show: <G><path d="M11 6h9M11 12h9M11 18h9M4.5 5 6 4v5M4.3 14.7c.3-1.5 2.7-1.3 2.5.2-.1.9-1.6 1.8-2.5 3.1h2.7" /></G>, look: { patch: { list: 'number' }, sample: 'One\nTwo\nThree', wide: true } }, // prettier-ignore
+          ]}
+          onLook={setLook}
+          onPick={(v) => onChange({ list: v === 'none' ? undefined : (v as 'bullet') })}
+        />
+      </SetRow>
       {!inStyle && !t.onPath && t.list && (
         <SetRow label="List spacing" title="Space between list items">
           <span className="mvs-type-num">

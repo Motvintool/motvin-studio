@@ -5,7 +5,20 @@ import { joinColour, relinkLetters } from './letterColours';
 import { asFill, letterPaintEdit } from './letterPaint';
 import { gradientOf, letterGradient, setGradient, type Gradient } from './logo';
 import { applyEdits, attr, parseSvg, removeAttrEdit, setAttrEdit, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
-import { textOf, type LogoText } from './text';
+import { DEFAULT_TEXT, textOf, type LogoText } from './text';
+import {
+  FX_NUMBERS,
+  FX_VAR_ATTR,
+  fxLinksAll,
+  placeFxLinks,
+  resolveValue,
+  resolveVariable,
+  splitColour,
+  textInLinks,
+  type FxNumber,
+  type TextProp,
+  type Variables,
+} from './variables';
 import { LIVE_ATTR, liveGroupOf, liveValue, parseLive, refreshLive, addLive, type LiveEffect } from './warp';
 
 /**
@@ -25,7 +38,8 @@ export type StylePicture = {
   mode?: Exclude<ImageMode, 'crop'>;
 };
 /** One fill of a style with several, bottom first (plain colours only, so the style works in any file). */
-export type StyleFill = { fill: string; opacity: number; hidden?: boolean };
+/** `var`: the colour variable it follows, like Figma's variables in styles. */
+export type StyleFill = { fill: string; opacity: number; hidden?: boolean; var?: string };
 /**
  * `fills`: a style with several fills (or a see-through one), like Figma's; `color` is then its top visible one.
  * `gradient`: a gradient style; `color` is then its first stop.
@@ -37,6 +51,8 @@ export type ColourStyle = {
   name: string;
   description?: string;
   color: string;
+  /** The colour variable its one colour follows. */
+  var?: string;
   picture?: StylePicture;
   fills?: StyleFill[];
   gradient?: Gradient;
@@ -70,20 +86,32 @@ export type TextStyle = { id: string; name: string; description?: string; lib?: 
   LogoText,
   'font' | 'size' | 'spacing' | 'leading'
 > &
-  Partial<Pick<LogoText, TextStyleKey>>;
+  Partial<Pick<LogoText, TextStyleKey>> & {
+    /** The variables its settings follow (font size, line height…). */
+    vars?: Partial<Record<TextProp, string>>;
+    /** Bullets or numbers, when the style has them. */
+    list?: LogoText['list'];
+  };
 
 /** A text's settings as a style keeps them (the usual ones are left out). */
 export function textStyleOf(t: LogoText): Omit<TextStyle, 'id' | 'name'> {
   const usual = (k: TextStyleKey, v: unknown) => !v || v === 'none' || (v === true && (k === 'liga' || k === 'kern'));
   const more = TEXT_STYLE_KEYS.filter((k) => (k === 'liga' || k === 'kern' || k === 'decoSkip' ? t[k] === false : !usual(k, t[k]))).map((k) => [k, t[k]]);
-  return { ...Object.fromEntries(more), font: t.font, size: t.size, spacing: t.spacing, leading: t.leading };
+  return { ...Object.fromEntries(more), font: t.font, size: t.size, spacing: t.spacing, leading: t.leading, ...(t.list ? { list: t.list } : {}) };
 }
 export type Paint = 'fill' | 'stroke';
 
 export const STYLE_ATTR: Record<Paint, string> = { fill: 'data-mvs-fill-style', stroke: 'data-mvs-stroke-style' };
 export const TEXT_STYLE_ATTR = 'data-mvs-text-style';
-/** Figma's effect styles: shadows, blurs, glows and grain saved by name; linked layers follow the style. */
-export type EffectStyle = { id: string; name: string; description?: string; lib?: { id: string; name: string }; effects: LiveEffect[] };
+/** `links`: the variables its effects follow ("0" a colour, "0.blur" a size). Figma's effect styles: shadows, blurs, glows and grain saved by name; linked layers follow the style. */
+export type EffectStyle = {
+  id: string;
+  name: string;
+  description?: string;
+  lib?: { id: string; name: string };
+  effects: LiveEffect[];
+  links?: Record<string, string>;
+};
 export const EFFECT_STYLE_ATTR = 'data-mvs-effect-style';
 /** The effects an effect style can hold (the ones drawn by a filter, like Figma's effects). */
 export const STYLE_EFFECT_KINDS = new Set(['soft', 'inner', 'blur', 'backdrop', 'glass', 'glow', 'grain', 'texture']);
@@ -120,8 +148,25 @@ export function applyEffectStyle(source: string, ids: number[], style: EffectSty
     if (!owner) return src;
   }
   const keep = parseLive(attr(owner, LIVE_ATTR)).filter((e) => !STYLE_EFFECT_KINDS.has(e.kind));
-  const next = applyEdits(src, [setAttrEdit(owner, LIVE_ATTR, liveValue([...keep, ...style.effects])), setAttrEdit(owner, EFFECT_STYLE_ATTR, style.id)]);
+  const next = applyEdits(src, [
+    setAttrEdit(owner, LIVE_ATTR, liveValue([...keep, ...style.effects])),
+    setAttrEdit(owner, EFFECT_STYLE_ATTR, style.id),
+    ...fxLinkEdits(src, owner, keep.length, style),
+  ]);
   return refreshLive(next);
+}
+
+/** The layer's own effects keep their variables; the style's come after them, with the ones it follows. */
+function fxLinkEdits(source: string, owner: SvgNode, kept: number, style: EffectStyle): TextEdit[] {
+  const was = parseLive(attr(owner, LIVE_ATTR));
+  const own = was.map((e, i) => (STYLE_EFFECT_KINDS.has(e.kind) ? -1 : i)).filter((i) => i >= 0);
+  const links = {
+    ...placeFxLinks(fxLinksAll(owner), (i) => (own.includes(i) ? own.indexOf(i) : null)),
+    ...placeFxLinks(style.links ?? {}, (i) => i + kept),
+  };
+  const value = Object.entries(links).map(([i, id]) => `${i}:${id}`).join(';'); // prettier-ignore
+  const edit = value ? setAttrEdit(owner, FX_VAR_ATTR, value) : removeAttrEdit(source, owner, FX_VAR_ATTR);
+  return edit ? [edit] : [];
 }
 
 /** Every layer linked to the style gets its (changed) effects. */
@@ -133,7 +178,7 @@ export function restyleEffects(source: string, style: EffectStyle): string {
     const node = doc.nodes[n.id];
     if (!node) continue;
     const keep = parseLive(attr(node, LIVE_ATTR)).filter((e) => !STYLE_EFFECT_KINDS.has(e.kind));
-    src = applyEdits(src, [setAttrEdit(node, LIVE_ATTR, liveValue([...keep, ...style.effects]))]);
+    src = applyEdits(src, [setAttrEdit(node, LIVE_ATTR, liveValue([...keep, ...style.effects])), ...fxLinkEdits(src, node, keep.length, style)]);
   }
   return src === source ? source : refreshLive(src);
 }
@@ -163,12 +208,17 @@ export function applyColourStyle(source: string, ids: number[], style: ColourSty
   }
   // Several fills: each shape gets the whole stack (a stroke takes the top colour).
   if (style.fills && paint === 'fill') {
-    let next = source;
+    let next = setAttrsOn(source, ids, { 'data-mvs-fill-var': null });
     for (const id of ids) next = setFillLayers(next, id, style.fills);
-    return setAttrsOn(next, ids, { [STYLE_ATTR.fill]: style.id, 'data-mvs-fill-var': null });
+    return setAttrsOn(next, ids, { [STYLE_ATTR.fill]: style.id });
   }
   // A style replaces a colour variable (a paint has one or the other, like Figma).
-  return setAttrsOn(source, ids, { [paint]: style.color, [`${paint}-opacity`]: null, [STYLE_ATTR[paint]]: style.id, [`data-mvs-${paint}-var`]: null });
+  return setAttrsOn(source, ids, {
+    [paint]: style.color,
+    [`${paint}-opacity`]: null,
+    [STYLE_ATTR[paint]]: style.id,
+    [`data-mvs-${paint}-var`]: style.var ?? null,
+  });
 }
 
 /** The artboard's Fill in a colour style, linked to it. */
@@ -179,7 +229,7 @@ function styleBoard(source: string, style: ColourStyle): string {
     out = stackBoard(setFillLayers(out, 0, [{ fill: style.color, opacity: 1 }]));
     out = setGradient(out, [boardLayers(parseSvg(out))[0].id], style.gradient);
   } else out = setFillLayers(out, 0, style.fills ?? [{ fill: style.color, opacity: 1 }]);
-  return setAttrsOn(out, [0], { [STYLE_ATTR.fill]: style.id });
+  return setAttrsOn(out, [0], { [STYLE_ATTR.fill]: style.id, 'data-mvs-fill-var': style.var ?? null });
 }
 
 /** The artboard drawn in its (changed) style again; hidden, it stays so. */
@@ -239,18 +289,81 @@ export function styleFillsOf(doc: SvgDoc, n: SvgNode): StyleFill[] | null {
   const plain = (v: string) => /^#[0-9a-f]{3,8}$/i.test(v) || v === 'currentColor';
   if (layers)
     return layers.every((l) => plain(l.fill))
-      ? layers.map((l) => ({ fill: l.fill === 'currentColor' ? l.fill : l.fill.toLowerCase(), opacity: l.opacity, ...(l.hidden ? { hidden: true } : {}) }))
+      ? layers.map((l) => ({
+          fill: l.fill === 'currentColor' ? l.fill : l.fill.toLowerCase(),
+          opacity: l.opacity,
+          ...(l.hidden ? { hidden: true } : {}),
+          ...varOf(doc.nodes[l.id]),
+        }))
       : null;
   const fill = attr(n, 'fill');
   if (!fill || !plain(fill)) return null;
   const o = parseFloat(attr(n, 'fill-opacity') ?? '1');
-  return [{ fill: fill === 'currentColor' ? fill : fill.toLowerCase(), opacity: Number.isFinite(o) ? o : 1 }];
+  return [{ fill: fill === 'currentColor' ? fill : fill.toLowerCase(), opacity: Number.isFinite(o) ? o : 1, ...varOf(n) }];
 }
+const varOf = (n: SvgNode | undefined) => {
+  const v = n && attr(n, 'data-mvs-fill-var');
+  return v ? { var: v } : {};
+};
 
 const sameFills = (a: StyleFill[] | null, b: StyleFill[]) =>
   !!a &&
   a.length === b.length &&
   a.every((l, i) => l.fill.toLowerCase() === b[i].fill.toLowerCase() && Math.abs(l.opacity - b[i].opacity) < 1e-3 && !!l.hidden === !!b[i].hidden);
+
+/** The styles with their variables' values (in the first modes), for their pictures in lists; links to ones that are gone dropped. */
+export function settleStyles<T extends { colour: ColourStyle[]; text: TextStyle[]; effect: EffectStyle[] }>(styles: T, model: Variables, modes?: Parameters<typeof resolveVariable>[2]): T {
+  const colourOf = (id?: string) => {
+    const is = id ? resolveVariable(model, id, modes) : null;
+    return is ? splitColour(is) : null;
+  };
+  const keep = <S>(was: S, now: S): S => (JSON.stringify(was) === JSON.stringify(now) ? was : now);
+  const colour = styles.colour.map((s) => {
+    const one = colourOf(s.var);
+    const fills = s.fills?.map((l) => {
+      const is = colourOf(l.var);
+      return is ? { ...l, fill: is.hex, opacity: is.alpha } : { ...l, var: undefined };
+    });
+    const stops = s.gradient?.stops.map((st) => {
+      const is = colourOf(st.var);
+      return is ? { ...st, color: is.hex, opacity: is.alpha < 1 ? is.alpha : undefined } : { ...st, var: undefined };
+    });
+    return keep(s, {
+      ...s,
+      ...(one ? { color: one.hex } : { var: undefined }),
+      ...(fills ? { fills, color: topFill(fills) } : {}),
+      ...(stops ? { gradient: { ...s.gradient!, stops }, color: stops[0].color } : {}),
+    });
+  });
+  const text = styles.text.map((s) => {
+    if (!s.vars) return s;
+    const vars = Object.fromEntries(Object.entries(s.vars).filter(([, id]) => id && model.vars.some((v) => v.id === id)));
+    const t = textInLinks({ ...DEFAULT_TEXT, ...s, text: 'A', slant: s.slant ?? 0 }, vars, model);
+    return keep(s, { ...s, ...textStyleOf(t), vars: Object.keys(vars).length ? vars : undefined });
+  });
+  const effect = styles.effect.map((s) => {
+    if (!s.links) return s;
+    const links: Record<string, string> = {};
+    const effects = [...s.effects];
+    for (const [key, id] of Object.entries(s.links)) {
+      const [i, size] = [Number.parseInt(key, 10), key.split('.')[1] as FxNumber | undefined];
+      const is = resolveValue(model, id, modes);
+      if (!effects[i] || is === null) continue;
+      links[key] = id;
+      if (size && typeof is === 'number') effects[i] = { ...effects[i], [FX_NUMBERS[size]]: size === 'blur' ? Math.max(0, is) / 2 : is } as LiveEffect;
+      else if (!size && typeof is === 'string') {
+        const { hex, alpha } = splitColour(is);
+        effects[i] = { ...effects[i], color: hex, ...(effects[i].kind === 'soft' || effects[i].kind === 'inner' ? { opacity: alpha } : {}) } as LiveEffect;
+      }
+    }
+    return keep(s, { ...s, effects, links: Object.keys(links).length ? links : undefined });
+  });
+  const same = (a: unknown[], b: unknown[]) => a.every((x, i) => x === b[i]);
+  return same(styles.colour, colour) && same(styles.text, text) && same(styles.effect, effect) ? styles : { ...styles, colour, text, effect };
+}
+
+/** True when a style follows variables: its layers are drawn again from it, each in its own modes. */
+export const followsVars = (s: ColourStyle) => !!s.var || !!s.fills?.some((l) => l.var) || !!s.gradient?.stops.some((st) => st.var);
 
 /** The colour a style with several fills shows as: its top visible one. */
 export const topFill = (fills: StyleFill[]) => [...fills].reverse().find((l) => !l.hidden)?.fill ?? fills[fills.length - 1].fill;
@@ -326,7 +439,8 @@ export function textsWithStyle(doc: SvgDoc, styleId: string): number[] {
 /** A text style's settings laid over a text's own (the words, alignment and box stay). */
 export function withTextStyle(t: LogoText, s: TextStyle): LogoText {
   const kept = Object.fromEntries(TEXT_STYLE_KEYS.map((k) => [k, s[k]]));
-  return { ...t, ...kept, font: s.font, size: s.size, spacing: s.spacing, leading: s.leading, slant: s.slant ?? 0, runs: undefined };
+  // (A style without a list leaves the text's own.)
+  return { ...t, ...kept, ...(s.list ? { list: s.list } : {}), font: s.font, size: s.size, spacing: s.spacing, leading: s.leading, slant: s.slant ?? 0, runs: undefined };
 }
 
 /** Every shape linked to a gradient style drawn in its (changed) gradient. */
@@ -417,7 +531,7 @@ export function unlinkChangedStyles(before: string, after: string): string {
 function lookOf(doc: SvgDoc, n: SvgNode, kind: string): string {
   if (kind === 'text') {
     const t = textOf(n);
-    return t ? JSON.stringify(textStyleOf(t)) : '';
+    return t ? JSON.stringify({ ...textStyleOf(t), list: undefined }) : '';
   }
   if (kind === 'effect') return JSON.stringify(parseLive(attr(n, LIVE_ATTR)).filter((e) => STYLE_EFFECT_KINDS.has(e.kind)).map((e) => ({ ...e, off: undefined }))); // prettier-ignore
   const paint = kind as Paint;

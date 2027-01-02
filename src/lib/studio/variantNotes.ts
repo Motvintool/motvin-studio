@@ -24,6 +24,10 @@ export const TURN_ATTR = 'data-mvs-turned';
 export const SET_NOTES = [SET_ATTR, SET_NAME, VARIANT_ATTR, SET_BOX, SET_LOOK, VALUES_ATTR] as const;
 /** On a layer that follows a swap property, or a slot: the components offered first (their keys, with commas). */
 export const PREFER_ATTR = 'data-mvs-prefer';
+/** On an instance: the variables its variant properties follow ("Size:id;State:id"). */
+export const PROP_VARS = 'data-mvs-prop-vars';
+/** On a slot: how many layers it should hold, whether only the preferred ones go in, and what it's for ("min=1;max=3;only=1;note=…"). */
+export const SLOT_RULES = 'data-mvs-slot-rules';
 /** On an instance inside a main: "off" keeps its properties out of the outer instance's panel. */
 export const EXPOSE_ATTR = 'data-mvs-expose';
 /** On a main component: the order of its layers' properties ("show:Dot;text:Label"). */

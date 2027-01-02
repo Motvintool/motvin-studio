@@ -366,7 +366,8 @@ export type Masters = Map<
   { inner: string; name: string; defs?: Map<string, string>; look?: Look; desc?: string; link?: string; order?: string; fx?: FxNotes }
 >;
 /** A layer's effects, the style they follow and the variables in them: changed on an instance, or followed, as one. */
-const FX_NOTES = [LIVE_ATTR, 'data-mvs-effect-style', 'data-mvs-fx-var'] as const;
+// (Spelled out: a worker can load this file before the one that names it.)
+const FX_NOTES = ['data-mvs-live', 'data-mvs-effect-style', 'data-mvs-fx-var'] as const;
 /** What else of a component as a whole its instances follow, and what a group in one can have of its own, like Figma. */
 const ROOT_LOOK = ['opacity', 'style'] as const;
 const GROUP_LOOK = [...ROOT_LOOK, 'visibility', 'display'] as const;

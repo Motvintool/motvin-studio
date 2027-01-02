@@ -5,6 +5,7 @@ import { relinkLetters } from './letterColours';
 import { fmt } from './pathData';
 import { applyEdits, attr, FRAME_FILL, parseSvg, removeAttrEdit, setAttrEdit, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { lettersStyle, retext, setText, styleLetters, textFrame, textOf, type LogoText } from './text';
+import { CORNERS_ATTR, cornersOf } from './shapes';
 import { LIVE_ATTR, liveValue, parseLive } from './warp';
 
 /**
@@ -15,8 +16,21 @@ import { LIVE_ATTR, liveValue, parseLive } from './warp';
  */
 export type VarMode = { id: string; name: string };
 /** `lib`: the library it came from, when it isn't the file's own. */
-export type VarCollection = { id: string; name: string; modes: VarMode[]; lib?: { id: string; name: string } };
-export type VarValue = { color: string } | { number: number } | { string: string } | { boolean: boolean } | { alias: string };
+export type VarCollection = {
+  id: string;
+  name: string;
+  modes: VarMode[];
+  lib?: { id: string; name: string };
+  /**
+   * An extended collection, like Figma's: another look at `parent`'s variables (a brand), with its own values for some
+   * of them (`over`: variable → the parent's mode → value). Its modes are the parent's (see `modesIn`).
+   */
+  parent?: string;
+  over?: Record<string, Record<string, VarValue>>;
+};
+/** `fade`: a number variable for the colour's opacity (0–100); `alpha`: another colour at an opacity of its own (0–1). */
+export type VarValue =
+  { color: string; fade?: string } | { number: number } | { string: string } | { boolean: boolean } | { alias: string; alpha?: number; fade?: string };
 /** Figma's variable types. */
 export type VarType = 'color' | 'number' | 'string' | 'boolean';
 export const VAR_TYPES: { type: VarType; label: string }[] = [
@@ -28,6 +42,9 @@ export const VAR_TYPES: { type: VarType; label: string }[] = [
 /** Where a variable may be used, like Figma's scoping: none listed means everywhere (of its type). */
 export type VarScope =
   | 'fill'
+  | 'frame'
+  | 'fade'
+  | 'effect-size'
   | 'stroke'
   | 'text'
   | 'effect'
@@ -44,14 +61,18 @@ export type VarScope =
   | 'letter-spacing'
   | 'paragraph'
   | 'indent'
-  | 'visible';
-export const COLOUR_SCOPES: VarScope[] = ['fill', 'text', 'stroke', 'effect'];
+  | 'visible'
+  // (A variant property of an instance: never one of a variable's own scopes.)
+  | 'variant';
+export const COLOUR_SCOPES: VarScope[] = ['frame', 'fill', 'text', 'stroke', 'effect'];
 export const NUMBER_SCOPES: VarScope[] = [
   'radius',
   'size',
   'content',
   'width',
   'opacity',
+  'fade',
+  'effect-size',
   'weight',
   'font-size',
   'line-height',
@@ -71,12 +92,16 @@ export type ColourVariable = {
   values: Record<string, VarValue>;
   /** Its name in code, like Figma's code syntax (Web): "--brand-primary" or "var(--brand-primary)". */
   code?: string;
+  /** The same for the other platforms, like Figma's. */
+  codeAndroid?: string;
+  codeIos?: string;
   description?: string;
   /** Hide from publishing: still works here, left out of the Libraries list. */
   hidden?: boolean;
   scopes?: VarScope[];
 };
-export type Variables = { collections: VarCollection[]; vars: ColourVariable[] };
+/** `pageModes`: the modes each page is set to (page → collection → mode); `page`: the one open now (not saved). */
+export type Variables = { collections: VarCollection[]; vars: ColourVariable[]; pageModes?: Record<string, Record<string, string>>; page?: string };
 export type Variable = ColourVariable;
 export type Paint = 'fill' | 'stroke';
 export const typeOf = (v: ColourVariable): VarType => v.type ?? 'color';
@@ -108,7 +133,13 @@ export const COLOUR_PROPS: Record<string, string> = { fill: 'fill-opacity', stro
 export const NUMBER_PROPS = ['rx', 'stroke-width', 'opacity'] as const;
 export type NumberProp = (typeof NUMBER_PROPS)[number];
 export const NUMBER_SCOPE: Record<NumberProp, VarScope> = { rx: 'radius', 'stroke-width': 'width', opacity: 'opacity' };
-/** On a shape or group with effects: which effect colours follow which variable ("index:variable;…"). */
+/** One corner of a rectangle each (top left, clockwise), like Figma's independent corners. */
+export const CORNER_PROPS = ['corner-tl', 'corner-tr', 'corner-br', 'corner-bl'] as const;
+const cornerAt = (prop: string) => (CORNER_PROPS as readonly string[]).indexOf(prop);
+/** The sizes of an effect a number can drive, and where each is kept. */
+export const FX_NUMBERS = { x: 'dx', y: 'dy', blur: 'r', spread: 'spread' } as const;
+export type FxNumber = keyof typeof FX_NUMBERS;
+/** On a shape or group with effects: which of them follow which variable: a colour "index:variable", a size "index.blur:variable". */
 export const FX_VAR_ATTR = varAttr('fx');
 const LINK = /^data-mvs-(.+)-var$/;
 /** On an artboard's root: the mode it uses per collection ("collection:mode;…"); a collection not named uses its first mode. */
@@ -172,6 +203,7 @@ export function addMode(model: Variables, collection: string): { model: Variable
   const first = col.modes[0].id;
   return {
     model: {
+      ...model,
       collections: model.collections.map((c) => (c.id === collection ? { ...c, modes: [...c.modes, { id, name: `Mode ${k}` }] } : c)),
       vars: model.vars.map((v) => (v.collection === collection ? { ...v, values: { ...v.values, [id]: v.values[first] ?? blankValue(v) } } : v)),
     },
@@ -196,6 +228,7 @@ export function removeMode(model: Variables, collection: string, mode: string): 
   const col = model.collections.find((c) => c.id === collection);
   if (!col || col.modes.length < 2) return model;
   return {
+    ...model,
     collections: model.collections.map((c) => (c.id === collection ? { ...c, modes: c.modes.filter((md) => md.id !== mode) } : c)),
     vars: model.vars.map((v) => {
       if (v.collection !== collection) return v;
@@ -209,8 +242,15 @@ export function removeMode(model: Variables, collection: string, mode: string): 
 /** Removes a collection and its variables (shapes linked to them keep their colour, unlinked). */
 export function removeCollection(model: Variables, collection: string): Variables {
   const gone = new Set(model.vars.filter((v) => v.collection === collection).map((v) => v.id));
+  // (The ones extending it go too.)
+  const ends = new Set([collection]);
+  for (let n = 0; n !== ends.size;) {
+    n = ends.size;
+    for (const c of model.collections) if (c.parent && ends.has(c.parent)) ends.add(c.id);
+  }
   return {
-    collections: model.collections.filter((c) => c.id !== collection),
+    ...model,
+    collections: model.collections.filter((c) => !ends.has(c.id)).map((c) => unaliasOver(c, gone, model)),
     vars: model.vars.filter((v) => !gone.has(v.id)).map((v) => unalias(v, gone, model)),
   };
 }
@@ -218,20 +258,36 @@ export function removeCollection(model: Variables, collection: string): Variable
 /** Removes variables; aliases to them take the colour they pointed at, like Figma. */
 export function removeVariables(model: Variables, ids: string[]): Variables {
   const gone = new Set(ids);
-  return { ...model, vars: model.vars.filter((v) => !gone.has(v.id)).map((v) => unalias(v, gone, model)) };
+  return {
+    ...model,
+    collections: model.collections.map((c) => unaliasOver(c, gone, model)),
+    vars: model.vars.filter((v) => !gone.has(v.id)).map((v) => unalias(v, gone, model)),
+  };
 }
 
+/** A value without the variables that are gone: what it came to, kept plain. */
+function plainOf(model: Variables, val: VarValue, type: VarType, gone: Set<string>, modes: Record<string, string>): VarValue {
+  const lost = ('alias' in val && gone.has(val.alias)) || ('fade' in val && !!val.fade && gone.has(val.fade));
+  return lost ? valueAs(type, readValue(model, val, modes)) : val;
+}
 function unalias(v: ColourVariable, gone: Set<string>, model: Variables): ColourVariable {
-  let changed = false;
-  const values: Record<string, VarValue> = {};
-  for (const [mode, val] of Object.entries(v.values)) {
-    if ('alias' in val && gone.has(val.alias)) {
-      changed = true;
-      const was = resolveValue(model, val.alias, modesFor(model, v.collection, mode));
-      values[mode] = valueAs(typeOf(v), was);
-    } else values[mode] = val;
-  }
-  return changed ? { ...v, values } : v;
+  const values = Object.fromEntries(Object.entries(v.values).map(([mode, val]) => [mode, plainOf(model, val, typeOf(v), gone, { [v.collection]: mode })]));
+  return Object.entries(values).some(([k, x]) => x !== v.values[k]) ? { ...v, values } : v;
+}
+function unaliasOver(c: VarCollection, gone: Set<string>, model: Variables): VarCollection {
+  if (!c.over) return c;
+  const over = Object.fromEntries(
+    Object.entries(c.over)
+      .filter(([id]) => !gone.has(id))
+      .map(([id, at]) => {
+        const v = model.vars.find((x) => x.id === id);
+        return [
+          id,
+          v ? Object.fromEntries(Object.entries(at).map(([m, val]) => [m, plainOf(model, val, typeOf(v), gone, { [v.collection]: `${c.id}~${m}` })])) : at,
+        ];
+      }),
+  );
+  return { ...c, over };
 }
 
 /** A copy of a variable next to it ("Color copy"). */
@@ -256,10 +312,78 @@ export function wouldLoop(model: Variables, from: string, to: string): boolean {
   return walk(to);
 }
 
-/** The modes to read a variable in: the artboard's, for the collection asked; `mode` forces one for `collection`. */
-function modesFor(model: Variables, collection: string, mode: string): Record<string, string> {
-  void model;
-  return { [collection]: mode };
+/* ---------------------------------------------- extended collections */
+
+/** The collection that holds the variables: an extended one's first parent. */
+export function rootCollection(model: Variables, id: string): VarCollection | undefined {
+  let c = model.collections.find((x) => x.id === id);
+  for (let k = 0; c?.parent && k < 20; k++) c = model.collections.find((x) => x.id === c!.parent);
+  return c?.parent ? undefined : c;
+}
+/** A collection's modes: its own, or for an extended one its parent's, as "collection~mode". */
+export function modesIn(model: Variables, c: VarCollection): VarMode[] {
+  return c.parent ? (rootCollection(model, c.id)?.modes ?? []).map((m) => ({ id: `${c.id}~${m.id}`, name: m.name })) : c.modes;
+}
+/** Every mode a layer can be set to for a collection: its own, then those of the ones extending it. */
+export const allModes = (model: Variables, col: VarCollection): { c: VarCollection; modes: VarMode[] }[] => [
+  { c: col, modes: col.modes },
+  ...model.collections.filter((c) => c.parent && rootCollection(model, c.id)?.id === col.id).map((c) => ({ c, modes: modesIn(model, c) })),
+];
+const splitMode = (mode: string): [string | null, string] =>
+  mode.includes('~') ? [mode.slice(0, mode.indexOf('~')), mode.slice(mode.indexOf('~') + 1)] : [null, mode];
+const hasMode = (model: Variables, col: VarCollection, mode: string) => {
+  const [ext, own] = splitMode(mode);
+  return col.modes.some((m) => m.id === own) && (!ext || rootCollection(model, ext)?.id === col.id);
+};
+/** What a variable is set to in a mode; in an extended collection's, its own value there, else the parent's. */
+export function valueIn(model: Variables, v: ColourVariable, mode: string): VarValue {
+  const [ext, own] = splitMode(mode);
+  for (let c = ext ? model.collections.find((x) => x.id === ext) : undefined, k = 0; c && k < 20; c = model.collections.find((x) => x.id === c!.parent), k++) {
+    const val = c.over?.[v.id]?.[own];
+    if (val) return val;
+  }
+  const root = model.collections.find((c) => c.id === v.collection);
+  return v.values[own] ?? (root && v.values[root.modes[0]?.id]) ?? blankValue(v);
+}
+/** True when an extended collection has its own value there. */
+export const isOver = (model: Variables, id: string, mode: string): boolean => {
+  const [ext, own] = splitMode(mode);
+  return !!ext && !!model.collections.find((c) => c.id === ext)?.over?.[id]?.[own];
+};
+/** Sets a variable's value in a mode (in an extended collection's, over the parent's; null goes back to that). */
+export function setValueIn(model: Variables, id: string, mode: string, value: VarValue | null): Variables {
+  const [ext, own] = splitMode(mode);
+  if (!ext) return value ? { ...model, vars: model.vars.map((v) => (v.id === id ? { ...v, values: { ...v.values, [own]: value } } : v)) } : model;
+  return {
+    ...model,
+    collections: model.collections.map((c) => {
+      if (c.id !== ext) return c;
+      const at = { ...c.over?.[id] };
+      if (value) at[own] = value;
+      else delete at[own];
+      const over = { ...c.over, [id]: at };
+      if (!Object.keys(at).length) delete over[id];
+      return { ...c, over };
+    }),
+  };
+}
+/** Figma's Extend collection: a new one that follows `id` until a value is changed in it. */
+export function extendCollection(model: Variables, id: string): { model: Variables; id: string } {
+  const col = model.collections.find((c) => c.id === id);
+  if (!col) return { model, id: '' };
+  const made = addCollection(model, `${col.name} extended`);
+  const mine: VarCollection = { ...made.model.collections.find((c) => c.id === made.id)!, modes: [], parent: id, over: {} };
+  const at = model.collections.reduce((k, c, i) => (c.id === id || c.parent === id ? i : k), 0) + 1;
+  return { model: { ...model, collections: [...model.collections.slice(0, at), mine, ...model.collections.slice(at)] }, id: made.id };
+}
+/** The modes of the page that's open. */
+export const pageModesOf = (model: Variables): Record<string, string> => model.pageModes?.[model.page ?? ''] ?? {};
+/** Sets a page's mode for a collection (null: the collection's first again). */
+export function setPageMode(model: Variables, page: string, collection: string, mode: string | null): Variables {
+  const own = { ...model.pageModes?.[page] };
+  if (mode) own[collection] = mode;
+  else delete own[collection];
+  return { ...model, pageModes: { ...model.pageModes, [page]: own } };
 }
 
 /** A variable's colour for an artboard's modes, following aliases (each in its own collection's mode). */
@@ -274,18 +398,24 @@ export function resolveNumber(model: Variables, id: string, modes: Record<string
   return typeof v === 'number' ? v : null;
 }
 
-/** A variable's value for these modes, following aliases. */
+/** A variable's value for these modes (then the page's, then the collection's first), following aliases. */
 export function resolveValue(model: Variables, id: string, modes: Record<string, string> = {}, seen = new Set<string>()): string | number | boolean | null {
   if (seen.has(id)) return null;
-  seen.add(id);
   const v = model.vars.find((x) => x.id === id);
   if (!v) return null;
   const col = model.collections.find((c) => c.id === v.collection);
   if (!col || !col.modes.length) return null;
-  const mode = modes[col.id] && col.modes.some((md) => md.id === modes[col.id]) ? modes[col.id] : col.modes[0].id;
-  const val = v.values[mode] ?? v.values[col.modes[0].id];
-  if (!val) return null;
-  return 'alias' in val ? resolveValue(model, val.alias, modes, seen) : plainValue(val);
+  const mode = [modes[col.id], pageModesOf(model)[col.id]].find((m) => m && hasMode(model, col, m)) ?? col.modes[0].id;
+  return readValue(model, valueIn(model, v, mode), modes, new Set([...seen, id]));
+}
+
+/** What a value comes to: another variable's, and a colour in the opacity it was given. */
+function readValue(model: Variables, val: VarValue, modes: Record<string, string>, seen = new Set<string>()): string | number | boolean | null {
+  const is = 'alias' in val ? resolveValue(model, val.alias, modes, seen) : plainValue(val);
+  if (typeof is !== 'string' || !('alias' in val || 'color' in val)) return is;
+  const fade = val.fade ? resolveValue(model, val.fade, modes, seen) : null;
+  const alpha = typeof fade === 'number' ? Math.max(0, Math.min(100, fade)) / 100 : 'alias' in val ? val.alpha : undefined;
+  return alpha === undefined ? is : joinColour(splitColour(is).hex, alpha);
 }
 
 /** A value that isn't an alias, by itself. */
@@ -410,7 +540,15 @@ export function bindVariable(source: string, ids: number[], id: string, paint: P
 /** Binds (or, with null, detaches) any property of the picked shapes: a number (radius, width, opacity) or a colour. */
 export function bindProp(source: string, ids: number[], prop: string, id: string | null, model: Variables): string {
   if (!id) return setAttrsOn(source, ids, { [varAttr(prop)]: null });
-  const extra = prop === 'fill' || prop === 'stroke' ? { [`data-mvs-${prop}-style`]: null } : {};
+  // (One radius for all corners, or one each: never both.)
+  const extra: Record<string, null> =
+    prop === 'fill' || prop === 'stroke'
+      ? { [`data-mvs-${prop}-style`]: null }
+      : prop === 'rx'
+        ? Object.fromEntries(CORNER_PROPS.map((p) => [varAttr(p), null]))
+        : cornerAt(prop) >= 0
+          ? { [varAttr('rx')]: null }
+          : {};
   return refreshVariables(setAttrsOn(prop in COLOUR_PROPS ? plainPaint(source, ids, prop) : source, ids, { [varAttr(prop)]: id, ...extra }), model);
 }
 
@@ -419,53 +557,64 @@ export function detachVariable(source: string, ids: number[], paint: Paint): str
   return setAttrsOn(source, ids, { [VAR_ATTR[paint]]: null });
 }
 
-/** An effects owner's links: effect index → variable. */
-export function fxLinks(n: SvgNode | undefined): Record<number, string> {
-  const out: Record<number, string> = {};
-  for (const [i, id] of Object.entries(parseModes(n ? attr(n, FX_VAR_ATTR) : undefined))) if (/^\d+$/.test(i)) out[Number(i)] = id;
-  return out;
-}
-const fxValue = (links: Record<number, string>) =>
+/** An effects owner's links: effect index ("2", or "2.blur" for a size of it) → variable. */
+const fxAll = (n: SvgNode | undefined) => parseModes(n ? attr(n, FX_VAR_ATTR) : undefined);
+/** Its colours' links: effect index → variable. */
+export const fxLinks = (n: SvgNode | undefined): Record<number, string> =>
+  Object.fromEntries(Object.entries(fxAll(n)).filter(([i]) => /^\d+$/.test(i))) as Record<number, string>;
+/** All of them, the sizes' too ("2.blur"). */
+export const fxLinksAll = fxAll;
+const fxValue = (links: Record<string, string>) =>
   Object.entries(links)
     .map(([i, id]) => `${i}:${id}`)
     .join(';');
-
-/** Binds (or detaches) one effect's colour (a drop shadow's, a glow's…) on the effects owner `ownerId`. */
-export function bindEffect(source: string, ownerId: number, index: number, id: string | null, model: Variables): string {
-  const doc = parseSvg(source);
-  const n = doc.nodes[ownerId];
-  if (!n) return source;
-  const links = fxLinks(n);
-  if (id) links[index] = id;
-  else delete links[index];
+/** The links in new places (null: gone with its effect). */
+export function placeFxLinks(links: Record<string, string>, place: (i: number) => number | null): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(links).flatMap(([key, id]) => {
+      const [i, what] = key.split('.');
+      const to = place(Number(i));
+      return to === null ? [] : [[what ? `${to}.${what}` : String(to), id]];
+    }),
+  );
+}
+const putFxLinks = (source: string, n: SvgNode, links: Record<string, string>) => {
   const value = fxValue(links);
   const edit = value ? setAttrEdit(n, FX_VAR_ATTR, value) : removeAttrEdit(source, n, FX_VAR_ATTR);
-  return edit ? refreshVariables(applyEdits(source, [edit]), model) : source;
+  return edit ? applyEdits(source, [edit]) : source;
+};
+
+/** Binds (or detaches) one effect's colour, or one of its sizes, on the effects owner `ownerId`. */
+export function bindEffect(source: string, ownerId: number, index: number, id: string | null, model: Variables, size?: FxNumber): string {
+  const n = parseSvg(source).nodes[ownerId];
+  if (!n) return source;
+  const links = fxAll(n);
+  const key = size ? `${index}.${size}` : String(index);
+  if (id) links[key] = id;
+  else delete links[key];
+  return refreshVariables(putFxLinks(source, n, links), model);
 }
 
 /** After an effect is taken off a list: the links above it move down one, its own goes. */
 export function shiftFxLinks(source: string, ownerId: number, removed: number): string {
-  const doc = parseSvg(source);
-  const n = doc.nodes[ownerId];
+  const n = parseSvg(source).nodes[ownerId];
   if (!n || attr(n, FX_VAR_ATTR) === undefined) return source;
-  const links: Record<number, string> = {};
-  for (const [i, id] of Object.entries(fxLinks(n))) if (Number(i) !== removed) links[Number(i) > removed ? Number(i) - 1 : Number(i)] = id;
-  const value = fxValue(links);
-  const edit = value ? setAttrEdit(n, FX_VAR_ATTR, value) : removeAttrEdit(source, n, FX_VAR_ATTR);
-  return edit ? applyEdits(source, [edit]) : source;
+  return putFxLinks(
+    source,
+    n,
+    placeFxLinks(fxAll(n), (i) => (i === removed ? null : i > removed ? i - 1 : i)),
+  );
 }
 
-/** After an effect moved in its list (from one index to another): its colour link moves with it. */
+/** After an effect moved in its list (from one index to another): its links move with it. */
 export function moveFxLinks(source: string, ownerId: number, from: number, to: number): string {
-  const doc = parseSvg(source);
-  const n = doc.nodes[ownerId];
+  const n = parseSvg(source).nodes[ownerId];
   if (!n || from === to || attr(n, FX_VAR_ATTR) === undefined) return source;
-  const place = (i: number) => (i === from ? to : from < to ? (i > from && i <= to ? i - 1 : i) : i >= to && i < from ? i + 1 : i);
-  const links: Record<number, string> = {};
-  for (const [i, id] of Object.entries(fxLinks(n))) links[place(Number(i))] = id;
-  const value = fxValue(links);
-  const edit = value ? setAttrEdit(n, FX_VAR_ATTR, value) : removeAttrEdit(source, n, FX_VAR_ATTR);
-  return edit ? applyEdits(source, [edit]) : source;
+  return putFxLinks(
+    source,
+    n,
+    placeFxLinks(fxAll(n), (i) => (i === from ? to : from < to ? (i > from && i <= to ? i - 1 : i) : i >= to && i < from ? i + 1 : i)),
+  );
 }
 
 /** The value a number property shows for `v` (opacity: a % variable as 0–1). */
@@ -482,6 +631,7 @@ function changedByHand(prop: string, m: SvgNode, n: SvgNode, a: SvgDoc, b: SvgDo
     return attr(m, prop) !== attr(n, prop) || (!hid && op0 !== op1);
   }
   if (prop === 'visible') return attr(m, 'visibility') !== attr(n, 'visibility');
+  if (cornerAt(prop) >= 0) return Math.abs(radii(m)[cornerAt(prop)] - radii(n)[cornerAt(prop)]) > SAME;
   if (prop === 'width' || prop === 'height') {
     const [p, q] = [sizeOf(a, m), sizeOf(b, n)];
     return !!p && !!q && Math.abs(p[prop] - q[prop]) > SAME;
@@ -529,9 +679,16 @@ const ownValue = (t: LogoText, k: keyof LogoText) =>
   [t[k] || '', ...(t.runs ?? []).map((r) => (k in r ? `${r.from}-${r.to}:${r[k as 'font']}` : ''))].join('|');
 const near = (a: number, b: number) => Math.abs(a - b) < SAME;
 
-/** An effect's colour and its opacity, to see if they were changed by hand. */
-const fxColour = (list: ReturnType<typeof parseLive>, i: number) => {
-  const e = list[i];
+/** A rectangle's four radii. */
+const radii = (n: SvgNode): number[] => {
+  const one = parseFloat(attr(n, 'rx') ?? attr(n, 'ry') ?? '0') || 0;
+  return cornersOf(n) ?? [one, one, one, one];
+};
+/** An effect's colour and its opacity (or one of its sizes), to see if they were changed by hand. */
+const fxColour = (list: ReturnType<typeof parseLive>, key: string) => {
+  const [i, size] = key.split('.');
+  const e = list[Number(i)];
+  if (size) return String((e as Record<string, unknown> | undefined)?.[FX_NUMBERS[size as FxNumber]] ?? 0);
   return e && 'color' in e ? `${e.color}|${'opacity' in e ? e.opacity : ''}` : '';
 };
 
@@ -555,14 +712,15 @@ export function unlinkChanged(before: string, after: string): string {
       if (!prop || prop === 'fx' || attr(m, at.name) !== at.value) continue;
       if (changedByHand(prop, m, n, a, b)) drop.set(at.name, [...(drop.get(at.name) ?? []), n.id]);
     }
-    const links = fxLinks(n);
+    const links = fxAll(n);
+    const were = fxAll(m);
     if (Object.keys(links).length && attr(m, LIVE_ATTR) !== attr(n, LIVE_ATTR)) {
       const l0 = parseLive(attr(m, LIVE_ATTR));
       const l1 = parseLive(attr(n, LIVE_ATTR));
       if (l0.length !== l1.length) continue;
       let changed = false;
-      for (const i of Object.keys(links).map(Number))
-        if (fxLinks(m)[i] === links[i] && fxColour(l0, i) !== fxColour(l1, i)) {
+      for (const i of Object.keys(links))
+        if (were[i] === links[i] && fxColour(l0, i) !== fxColour(l1, i)) {
           delete links[i];
           changed = true;
         }
@@ -586,7 +744,7 @@ export function refreshVariables(source: string, model: Variables | null): strin
     const doc = parseSvg(source);
     for (const n of [...doc.nodes].reverse())
       for (const [c, md] of Object.entries(ownModes(n)))
-        if (!model.collections.some((x) => x.id === c && x.modes.some((m) => m.id === md))) source = setNodeMode(source, n.id, c, null);
+        if (!model.collections.some((x) => x.id === c && hasMode(model, x, md))) source = setNodeMode(source, n.id, c, null);
   }
   // Letters that follow one on their own.
   if (model)
@@ -611,25 +769,38 @@ export function refreshVariables(source: string, model: Variables | null): strin
       if (!prop) continue;
       if (prop === 'fx') {
         const list = parseLive(attr(n, LIVE_ATTR));
-        const links = fxLinks(n);
+        const links = fxAll(n);
         let changed = false;
-        for (const [i, id] of Object.entries(links)) {
-          const e = list[Number(i)];
-          const colour = model ? resolveVariable(model, id, modes) : null;
-          if (!e || !('color' in e) || !colour) {
+        let drawn = false;
+        for (const [key, id] of Object.entries(links)) {
+          const [i, size] = [Number.parseInt(key, 10), key.split('.')[1] as FxNumber | undefined];
+          const e = list[i];
+          const is = model ? resolveValue(model, id, modes) : null;
+          if (!e || (size ? typeof is !== 'number' || !('r' in e) : typeof is !== 'string' || !('color' in e))) {
             if (model) {
-              delete links[Number(i)];
+              delete links[key];
               changed = true;
             }
             continue;
           }
-          const { hex, alpha } = splitColour(colour);
+          if (size) {
+            const k = FX_NUMBERS[size];
+            // (A blur is kept as its radius, half of what the field says.)
+            const want = k === 'r' ? Math.max(0, is as number) / 2 : (is as number);
+            if (Math.abs(Number((e as Record<string, unknown>)[k] ?? 0) - want) > 1e-3) {
+              list[i] = { ...e, [k]: want } as typeof e;
+              drawn = true;
+            }
+            continue;
+          }
+          const { hex, alpha } = splitColour(is as string);
           const shadowLike = e.kind === 'soft' || e.kind === 'inner';
-          if ((e.color ?? '#000000').toLowerCase() !== hex || (shadowLike && e.opacity !== alpha)) {
-            list[Number(i)] = shadowLike ? { ...e, color: hex, opacity: alpha } : { ...e, color: hex };
-            edits.push(setAttrEdit(n, LIVE_ATTR, liveValue(list)));
+          if (('color' in e && (e.color ?? '#000000').toLowerCase() !== hex) || (shadowLike && e.opacity !== alpha)) {
+            list[i] = (shadowLike ? { ...e, color: hex, opacity: alpha } : { ...e, color: hex }) as typeof e;
+            drawn = true;
           }
         }
+        if (drawn) edits.push(setAttrEdit(n, LIVE_ATTR, liveValue(list)));
         if (changed) {
           const e = fxValue(links) ? setAttrEdit(n, FX_VAR_ATTR, fxValue(links)) : removeAttrEdit(source, n, FX_VAR_ATTR);
           if (e) edits.push(e);
@@ -673,11 +844,39 @@ export function refreshVariables(source: string, model: Variables | null): strin
         continue;
       }
       if (prop === 'visible') {
-        const on = model ? resolveValue(model, at.value, modes) : null;
-        if (typeof on !== 'boolean') drop(n, at.name);
-        else if (on !== (attr(n, 'visibility') !== 'hidden')) {
+        const is = model ? resolveValue(model, at.value, modes) : null;
+        // (The words "true" and "false" count too, like Figma's.)
+        const word = typeof is === 'string' ? is.trim().toLowerCase() : '';
+        const on = word === 'true' ? true : word === 'false' ? false : is;
+        if (typeof on !== 'boolean') {
+          // (A string that's neither leaves the layer as it is, still linked.)
+          if (on === null || typeof is !== 'string') drop(n, at.name);
+        } else if (on !== (attr(n, 'visibility') !== 'hidden')) {
           const e = on ? removeAttrEdit(source, n, 'visibility') : setAttrEdit(n, 'visibility', 'hidden');
           if (e) edits.push(e);
+        }
+        continue;
+      }
+      if (cornerAt(prop) >= 0) {
+        // (All four at once, with the first of them that's linked.)
+        if (n.attrs.find((a) => cornerAt(LINK.exec(a.name)?.[1] ?? '') >= 0) !== at) continue;
+        const now = radii(n);
+        const want = CORNER_PROPS.map((p, i) => {
+          const id = attr(n, varAttr(p));
+          const value = id && model ? resolveNumber(model, id, modes) : null;
+          if (id && value === null) drop(n, varAttr(p));
+          return value === null ? now[i] : Math.max(0, value);
+        });
+        if (want.some((v, i) => Math.abs(v - now[i]) > 1e-3)) {
+          const same = want.every((v) => v === want[0]);
+          for (const [name, v] of [
+            [CORNERS_ATTR, same ? null : want.map((x) => fmt(x, 3)).join(' ')],
+            ['rx', Math.max(...want) > 0 ? fmt(Math.max(...want), 3) : null],
+            ['ry', null],
+          ] as const) {
+            const e = v === null ? (attr(n, name) !== undefined ? removeAttrEdit(source, n, name) : null) : setAttrEdit(n, name, v);
+            if (e) edits.push(e);
+          }
         }
         continue;
       }
@@ -692,6 +891,11 @@ export function refreshVariables(source: string, model: Variables | null): strin
           const e = attr(n, 'opacity') !== undefined ? removeAttrEdit(source, n, 'opacity') : null;
           if (e) edits.push(e);
         } else if (attr(n, prop) !== want) edits.push(setAttrEdit(n, prop, want));
+        // (One radius for all: no corner keeps its own.)
+        if (prop === 'rx' && attr(n, CORNERS_ATTR) !== undefined) {
+          const e = removeAttrEdit(source, n, CORNERS_ATTR);
+          if (e) edits.push(e);
+        }
         // A rounded rect's ry follows its rx.
         if (prop === 'rx' && attr(n, 'ry') !== undefined) {
           const e = removeAttrEdit(source, n, 'ry');
@@ -785,6 +989,10 @@ function textWith(t: LogoText, value: (prop: string) => string | number | boolea
   return out;
 }
 
+/** A text's settings with these variables' values (for a text style's own, drawn in the first modes). */
+export const textInLinks = (t: LogoText, links: Partial<Record<TextProp, string>>, model: Variables): LogoText =>
+  textWith(t, (prop) => (links[prop as TextProp] ? resolveValue(model, links[prop as TextProp]!) : null), 0);
+
 /** Two edits of one attribute (an effects list changed twice): the last wins. */
 function dedupe(edits: TextEdit[]): TextEdit[] {
   const seen = new Map<string, number>();
@@ -798,7 +1006,7 @@ export function variableUses(sources: string[]): Map<string, number> {
   const add = (id: string) => out.set(id, (out.get(id) ?? 0) + 1);
   for (const src of sources) {
     for (const m of src.matchAll(/data-mvs-(?!fx-)[a-z-]+-var="([^"]+)"/g)) add(m[1]);
-    for (const m of src.matchAll(/data-mvs-fx-var="([^"]+)"/g)) for (const id of Object.values(parseModes(m[1]))) add(id);
+    for (const m of src.matchAll(/data-mvs-fx-var="([^"]+)"/g)) for (const id of new Set(Object.values(parseModes(m[1])))) add(id);
   }
   return out;
 }
@@ -812,7 +1020,7 @@ export function layersUsing(source: string, id: string): number[] {
     return false;
   };
   for (const n of doc.nodes) {
-    const linked = n.attrs.some((a) => LINK.test(a.name) && a.name !== FX_VAR_ATTR && a.value === id) || Object.values(fxLinks(n)).includes(id);
+    const linked = n.attrs.some((a) => LINK.test(a.name) && a.name !== FX_VAR_ATTR && a.value === id) || Object.values(fxAll(n)).includes(id);
     if (!linked) continue;
     // (A gradient's stop, or one of several fills: the shapes painted with it.)
     if (n.tag === 'stop' || (n.parent !== null && doc.nodes[n.parent].tag === 'pattern')) {
@@ -827,8 +1035,16 @@ export function layersUsing(source: string, id: string): number[] {
 /** Variables offered for a property, like Figma's picker: right type, in scope, not hidden. */
 export function pickable(model: Variables, scope: VarScope | Paint, text = false): ColourVariable[] {
   const want: VarScope = scope === 'fill' && text ? 'text' : scope;
-  const types = want === 'visible' ? ['boolean'] : (['color', 'number', 'string'] as const).filter((x) => SCOPES_OF[x].includes(want));
-  return model.vars.filter((v) => !v.hidden && types.includes(typeOf(v)) && (!v.scopes?.length || v.scopes.includes(want)));
+  if (want === 'variant') return model.vars.filter((v) => !v.hidden && (typeOf(v) === 'string' || typeOf(v) === 'boolean'));
+  const types = want === 'visible' ? ['boolean', 'string'] : (['color', 'number', 'string'] as const).filter((x) => SCOPES_OF[x].includes(want));
+  return model.vars.filter(
+    (v) =>
+      !v.hidden &&
+      types.includes(typeOf(v)) &&
+      (!v.scopes?.length || v.scopes.includes(want)) &&
+      // (Words only show or hide a layer when they say true or false.)
+      (want !== 'visible' || typeOf(v) === 'boolean' || /^(true|false)$/i.test(String(resolveValue(model, v.id) ?? '').trim())),
+  );
 }
 
 /* ------------------------------------------------------------ table edits */
@@ -838,6 +1054,11 @@ export function duplicateCollection(model: Variables, id: string): { model: Vari
   const col = model.collections.find((c) => c.id === id);
   if (!col) return { model, id: '' };
   const made = addCollection(model, `${col.name} copy`);
+  if (col.parent)
+    return {
+      model: { ...made.model, collections: made.model.collections.map((c) => (c.id === made.id ? { ...col, id: c.id, name: c.name } : c)) },
+      id: made.id,
+    };
   const modeMap = new Map(col.modes.map((md) => [md.id, newVarId()]));
   const varMap = new Map(model.vars.filter((v) => v.collection === id).map((v) => [v.id, newVarId()]));
   const collections = made.model.collections.map((c) =>
@@ -853,7 +1074,7 @@ export function duplicateCollection(model: Variables, id: string): { model: Vari
         Object.entries(v.values).map(([md, val]) => [modeMap.get(md) ?? md, 'alias' in val && varMap.has(val.alias) ? { alias: varMap.get(val.alias)! } : val]),
       ),
     }));
-  return { model: { collections, vars: [...model.vars, ...copies] }, id: made.id };
+  return { model: { ...model, collections, vars: [...model.vars, ...copies] }, id: made.id };
 }
 
 /**
@@ -902,11 +1123,12 @@ export function cssName(v: ColourVariable): string {
 }
 
 const cssValue = (model: Variables, v: ColourVariable, mode: string): string => {
-  const val = v.values[mode];
+  const val = valueIn(model, v, mode);
   if (!val) return typeOf(v) === 'number' ? '0' : typeOf(v) === 'string' ? '""' : typeOf(v) === 'boolean' ? 'false' : '#000000';
   if ('alias' in val) {
     const to = model.vars.find((x) => x.id === val.alias);
-    return to ? `var(${cssName(to)})` : '#000000';
+    const own = to && (val.alpha !== undefined || val.fade) ? readValue(model, val, { [v.collection]: mode }) : null;
+    return own !== null ? String(own) : to ? `var(${cssName(to)})` : '#000000';
   }
   if ('number' in val)
     return v.scopes?.length === 1 && v.scopes[0] === 'opacity'
@@ -914,7 +1136,7 @@ const cssValue = (model: Variables, v: ColourVariable, mode: string): string => 
       : `${fmt(val.number, 3)}${v.scopes?.length === 1 && v.scopes[0] === 'weight' ? '' : 'px'}`;
   if ('string' in val) return JSON.stringify(val.string);
   if ('boolean' in val) return String(val.boolean);
-  return val.color;
+  return val.fade ? String(readValue(model, val, { [v.collection]: mode })) : val.color;
 };
 
 /** The variables as CSS custom properties: the first mode on :root, the others under [data-<collection>="<mode>"]. */
@@ -923,7 +1145,11 @@ export function variablesCss(model: Variables): string {
   for (const c of model.collections) {
     const vars = model.vars.filter((v) => v.collection === c.id);
     if (!vars.length) continue;
-    c.modes.forEach((md, i) => {
+    // (The ones extending it after its own modes, each under its own name.)
+    const all = allModes(model, c).flatMap((x) =>
+      x.modes.map((md) => ({ id: md.id, name: x.c === c ? md.name : x.c.name + (x.modes.length > 1 ? ` ${md.name}` : '') })),
+    );
+    all.forEach((md, i) => {
       const sel = i === 0 ? ':root' : `[data-${slug(c.name)}="${slug(md.name)}"]`;
       blocks.push(`/* ${c.name} · ${md.name} */\n${sel} {\n${vars.map((v) => `  ${cssName(v)}: ${cssValue(model, v, md.id)};`).join('\n')}\n}`);
     });

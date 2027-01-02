@@ -1,7 +1,7 @@
 'use client';
 
 import { localOnly } from '@/lib/studio/libraries';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { GradientEditor } from './FillCard';
 import { AppliedEffects, paintChip, paintText, Section, TypeRows, type LogoTools } from './EditPanel';
@@ -10,15 +10,15 @@ import { ContextMenu, type MenuItem } from './MenuBar';
 import type { GridStyleTools } from './LayoutGridPanel';
 import { SLIDERS, TypePreview, TypeSettings, type FamilyWeights } from './TypeSettings';
 import { besidePanel, useDismiss, type PopAt } from './popover';
-import { DETACH, HEX, HexAlpha, IconBtn, VAR_ICON, VarLibrary, type VarTools } from './VariablesUI';
+import { DETACH, HEX, HexAlpha, IconBtn, StyleVarSlot, VAR_ICON, VarContext, VarLibrary, type VarTools } from './VariablesUI';
 import { dragByHead } from './popDrag';
 import { parseSvg } from '@/lib/studio/svgDoc';
 import { exportSvg } from '@/lib/studio/share';
 import { DEFAULT_GRADIENT } from '@/lib/studio/logo';
-import { applyEffectStyle, topFill, type ColourStyle, type EffectStyle, type Paint, type StyleFill, type TextStyle } from '@/lib/studio/styles';
+import { applyEffectStyle, topFill, type ColourStyle, type EffectStyle, type Paint, type StyleFill, type TextStyle, settleStyles } from '@/lib/studio/styles';
 import { DEFAULT_TEXT, type LogoText } from '@/lib/studio/text';
 import type { LiveEffect } from '@/lib/studio/warp';
-import { groupOf, leafOf } from '@/lib/studio/variables';
+import { FX_NUMBERS, groupOf, leafOf, placeFxLinks, TEXT_PROPS, type FxNumber, type TextProp } from '@/lib/studio/variables';
 
 /**
  * Styles, like Figma's: text, colour and effect styles kept with the file. The four dots in Typography, Fill, Stroke
@@ -435,13 +435,40 @@ function TextProps({ style, onChange }: { style: TextStyle; onChange: (s: TextSt
   const [weights, setWeights] = useState<FamilyWeights>([]);
   const [problem, setProblem] = useState('');
   const t = asText(style);
-  const put = (patch: Partial<LogoText>) => onChange({ ...style, ...patch } as TextStyle);
+  const link = (prop: TextProp, id: string | null) => {
+    const vars = { ...style.vars };
+    if (id) vars[prop] = id;
+    else delete vars[prop];
+    onChange({ ...style, vars: Object.keys(vars).length ? vars : undefined });
+  };
+  // A setting typed by hand follows its variable no more.
+  const put = (patch: Partial<LogoText>) => {
+    const off: TextProp[] = [
+      ...('font' in patch ? (['font-family', 'font-style', 'font-weight'] as const) : []),
+      ...('size' in patch ? (['font-size'] as const) : []),
+      ...('leading' in patch ? (['line-height'] as const) : []),
+      ...('spacing' in patch ? (['letter-spacing'] as const) : []),
+    ];
+    const vars = Object.fromEntries(Object.entries(style.vars ?? {}).filter(([k]) => !off.includes(k as TextProp)));
+    onChange({ ...style, ...patch, vars: Object.keys(vars).length ? vars : undefined } as TextStyle);
+  };
+  const slot = (prop: TextProp, label: string, field: ReactNode) => (
+    <StyleVarSlot
+      scope={TEXT_PROPS[prop]}
+      bound={style.vars?.[prop]}
+      value={{ 'font-size': t.size, 'line-height': (t.size * t.leading) / 100, 'letter-spacing': (t.size * t.spacing) / 100 }[prop as 'font-size']}
+      label={`Apply variable to ${label}`}
+      onLink={(id) => link(prop, id)}
+    >
+      {field}
+    </StyleVarSlot>
+  );
   return (
     <Section
       title="Properties"
       action={<IconBtn label="Type settings" d={SLIDERS} on={!!at} onClick={(e) => setAt(at ? null : besidePanel(e.currentTarget, 620))} />}
     >
-      <TypeRows t={t} mixed={() => false} used={[]} put={put} onError={setProblem} onWeights={setWeights} />
+      <TypeRows t={t} mixed={() => false} used={[]} put={put} onError={setProblem} onWeights={setWeights} slot={slot} />
       {problem && <p className="mvs-side-hint">{problem}</p>}
       {at && <TypeSettings t={t} at={at} weights={weights} inStyle onChange={put} onClose={() => setAt(null)} />}
     </Section>
@@ -459,11 +486,11 @@ function ColourProps({ style, onChange, tools }: { style: ColourStyle; onChange:
         </button>
       </Section>
     );
-  const fills: StyleFill[] = style.fills ?? [{ fill: style.color === 'currentColor' ? '#000000' : style.color, opacity: 1 }];
+  const fills: StyleFill[] = style.fills ?? [{ fill: style.color === 'currentColor' ? '#000000' : style.color, opacity: 1, var: style.var }];
   const put = (next: StyleFill[]) => {
-    const plain = next.length === 1 && next[0].opacity >= 1 && !next[0].hidden;
-    const { fills: _f, gradient: _g, ...rest } = style; // eslint-disable-line @typescript-eslint/no-unused-vars
-    onChange({ ...rest, color: topFill(next), ...(plain ? {} : { fills: next }) });
+    const plain = next.length === 1 && (next[0].var || next[0].opacity >= 1) && !next[0].hidden;
+    const { fills: _f, gradient: _g, var: _v, ...rest } = style; // eslint-disable-line @typescript-eslint/no-unused-vars
+    onChange({ ...rest, color: topFill(next), ...(plain ? { var: next[0].var } : { fills: next }) });
   };
   const add = (e: React.MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -482,7 +509,7 @@ function ColourProps({ style, onChange, tools }: { style: ColourStyle; onChange:
             label: 'Use a gradient',
             disabled: !!style.gradient,
             onSelect: () => {
-              const { fills: _f, ...rest } = style; // eslint-disable-line @typescript-eslint/no-unused-vars
+              const { fills: _f, var: _v, ...rest } = style; // eslint-disable-line @typescript-eslint/no-unused-vars
               onChange({ ...rest, gradient: { ...DEFAULT_GRADIENT, stops: [{ offset: 0, color: topFill(fills) }, DEFAULT_GRADIENT.stops[1]] } });
             },
           },
@@ -493,6 +520,21 @@ function ColourProps({ style, onChange, tools }: { style: ColourStyle; onChange:
         <GradientEditor
           grad={style.gradient}
           onChange={(g) => onChange({ ...style, gradient: g, color: g.stops[0].color })}
+          slot={(i, field) => (
+            <StyleVarSlot
+              scope="fill"
+              bound={style.gradient!.stops[i]?.var}
+              label="Apply variable to gradient stop"
+              onLink={(id) =>
+                onChange({
+                  ...style,
+                  gradient: { ...style.gradient!, stops: style.gradient!.stops.map((st, k) => (k === i ? { ...st, var: id ?? undefined } : st)) },
+                })
+              }
+            >
+              {field}
+            </StyleVarSlot>
+          )}
           onSolid={() => put([{ fill: style.gradient!.stops[0].color, opacity: 1 }])}
         />
       ) : (
@@ -501,7 +543,9 @@ function ColourProps({ style, onChange, tools }: { style: ColourStyle; onChange:
           const set = (patch: Partial<StyleFill>) => put(fills.map((x, n) => (n === i ? { ...x, ...patch } : x)));
           return (
             <div key={i} className={`mvs-style-paint${l.hidden ? ' is-off' : ''}`}>
-              <HexAlpha hex={l.fill.slice(0, 7)} alpha={l.opacity} onChange={(fill, opacity) => set({ fill, opacity })} />
+              <StyleVarSlot scope="fill" bound={l.var} label="Apply variable to this paint" onLink={(id) => set({ var: id ?? undefined })}>
+                <HexAlpha hex={l.fill.slice(0, 7)} alpha={l.opacity} onChange={(fill, opacity) => set({ fill, opacity, var: undefined })} />
+              </StyleVarSlot>
               <button
                 type="button"
                 className="mvs-icon-btn"
@@ -531,6 +575,8 @@ function ColourProps({ style, onChange, tools }: { style: ColourStyle; onChange:
 
 /** An effect style's effects: the panel's own Effects list, on the style instead of a layer. */
 function EffectProps({ style, onChange }: { style: EffectStyle; onChange: (s: EffectStyle) => void }) {
+  const tools = useContext(VarContext);
+  const keep = (effects: LiveEffect[], links: Record<string, string>) => onChange({ ...style, effects, links: Object.keys(links).length ? links : undefined });
   const run: LogoTools['run'] = (action, o = {}) => {
     const list = style.effects;
     if (action === 'live-soft')
@@ -538,11 +584,38 @@ function EffectProps({ style, onChange }: { style: EffectStyle; onChange: (s: Ef
         ...style,
         effects: [...list, { kind: 'soft', dx: o.x ?? 0, dy: o.y ?? 4, r: o.amount ?? 2, color: o.color ?? '#000000', opacity: 0.25 } as LiveEffect],
       });
-    else if (action === 'live-remove') onChange({ ...style, effects: list.filter((_, i) => i !== o.count) });
+    else if (action === 'live-remove')
+      keep(
+        list.filter((_, i) => i !== o.count),
+        placeFxLinks(style.links ?? {}, (i) => (i === o.count ? null : i > o.count! ? i - 1 : i)),
+      );
     else if (action === 'live-add' && o.effect) onChange({ ...style, effects: [...list, o.effect] });
-    else if (action === 'live-set' && o.effect) onChange({ ...style, effects: list.map((e, i) => (i === o.count ? o.effect! : e)) });
+    else if (action === 'live-set' && o.effect) {
+      // (What's typed by hand follows its variable no more.)
+      const [was, now] = [list[o.count!] as Record<string, unknown>, o.effect as unknown as Record<string, unknown>];
+      const moved = (key: string) => {
+        const size = key.split('.')[1] as FxNumber | undefined;
+        return size ? was[FX_NUMBERS[size]] !== now[FX_NUMBERS[size]] : was.color !== now.color || was.opacity !== now.opacity;
+      };
+      keep(
+        list.map((e, i) => (i === o.count ? o.effect! : e)),
+        Object.fromEntries(Object.entries(style.links ?? {}).filter(([k]) => Number.parseInt(k, 10) !== o.count || !moved(k))),
+      );
+    }
   };
-  return <AppliedEffects tools={{ run }} applied={style.effects} title="Properties" px={1} all styleOnly />;
+  const vars = tools && {
+    ...tools,
+    modes: {},
+    effectVars: style.links ?? {},
+    onBindEffect: (i: number, id: string | null, size?: FxNumber) => {
+      const links = { ...style.links };
+      const key = size ? `${i}.${size}` : String(i);
+      if (id) links[key] = id;
+      else delete links[key];
+      keep(style.effects, links);
+    },
+  };
+  return <AppliedEffects tools={{ run }} applied={style.effects} title="Properties" px={1} all styleOnly vars={vars ?? undefined} />;
 }
 
 /**
@@ -570,8 +643,10 @@ export function StyleForm({
   useEffect(() => {
     if (isNew) name.current?.focus();
   }, [isNew]);
+  const model = useContext(VarContext)?.model;
   const put = (next: AnyStyle) => {
-    setStyle(next);
+    // (A new one isn't in the file yet: what its variables say is worked out here, so its picture shows it.)
+    setStyle(model ? settleStyles({ colour: [], text: [], effect: [], [kind]: [next] } as Parameters<typeof settleStyles>[0], model)[kind][0] : next);
     if (!isNew) tools.onSave(kind, next);
   };
   // No name, no style, like Figma: the field asks for one instead.
@@ -882,9 +957,17 @@ function GridStyleList({ grids }: { grids: GridStyleTools }) {
                 x: e.clientX,
                 y: e.clientY,
                 items: [
-                  { label: 'Use on this artboard', onSelect: () => grids.onApply(s.id) },
+                  ...(grids.page ? [] : [{ label: 'Use on this artboard', onSelect: () => grids.onApply(s.id) }]),
                   { label: 'Rename', onSelect: () => setNaming(s.id) },
-                  { label: 'Update to this artboard’s grids', disabled: !grids.canCreate || grids.linked?.id === s.id, onSelect: () => grids.onUpdate(s.id) },
+                  ...(grids.page
+                    ? []
+                    : [
+                        {
+                          label: 'Update to this artboard’s grids',
+                          disabled: !grids.canCreate || grids.linked?.id === s.id,
+                          onSelect: () => grids.onUpdate(s.id),
+                        },
+                      ]),
                   { kind: 'separator' },
                   { label: 'Delete style', onSelect: () => grids.onDelete(s.id) },
                 ],
@@ -911,7 +994,12 @@ function GridStyleList({ grids }: { grids: GridStyleTools }) {
                 }}
               />
             ) : (
-              <button type="button" className="mvs-style-use" onClick={() => grids.onApply(s.id)} onDoubleClick={() => setNaming(s.id)}>
+              <button
+                type="button"
+                className="mvs-style-use"
+                onClick={() => (grids.page ? setNaming(s.id) : grids.onApply(s.id))}
+                onDoubleClick={() => setNaming(s.id)}
+              >
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
                   <path d="M9 4v16M15 4v16M4 9h16M4 15h16" />
                 </svg>

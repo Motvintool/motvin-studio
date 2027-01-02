@@ -1,7 +1,7 @@
 'use client';
 
 import { localOnly, localVariables } from '@/lib/studio/libraries';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ColourSwatch } from './ColourPicker';
 import { besidePanel, useDismiss } from './popover';
@@ -14,9 +14,16 @@ import {
   addMode,
   addVariable,
   BLANK,
-  blankValue,
+  allModes,
   cssName,
   duplicateCollection,
+  extendCollection,
+  isOver,
+  modesIn,
+  rootCollection,
+  setValueIn,
+  valueIn,
+  type FxNumber,
   duplicateVariable,
   moveGroup,
   moveVariables,
@@ -45,6 +52,23 @@ import {
   type VarValue,
   type Variables,
 } from '@/lib/studio/variables';
+import {
+  copyVariables,
+  duplicateGroup,
+  exportMode,
+  importMode,
+  importModes,
+  matches,
+  modeNameOf,
+  moveCollection,
+  moveMode,
+  nestGroup,
+  pasteVariables,
+  readTokens,
+  sortCollections,
+  tokenFileName,
+  type VarClip,
+} from '@/lib/studio/variableTables';
 
 /* ------------------------------------------------------------------ bits */
 
@@ -210,8 +234,9 @@ export function VarLibrary({
   const sections = model.collections
     .filter((c) => col === 'all' || c.id === col)
     .map((c) => {
-      const mine = list.filter((v) => v.collection === c.id);
-      const groups = [...new Set(mine.map((v) => groupOf(v.name)))];
+      const mine = c.parent ? [] : list.filter((v) => v.collection === c.id);
+      // (Ungrouped ones first: after a group they'd look like part of it.)
+      const groups = [...new Set(mine.map((v) => groupOf(v.name)))].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : 0));
       return { c, groups: groups.map((g) => ({ g, vars: mine.filter((v) => groupOf(v.name) === g) })) };
     })
     .filter((s) => s.groups.length);
@@ -238,7 +263,7 @@ export function VarLibrary({
             { label: 'All libraries', checked: col === 'all', onSelect: () => setCol('all') },
             ...(styles?.list.length ? [{ label: 'Colour styles', checked: col === 'styles', onSelect: () => setCol('styles') }] : []),
             ...(model.collections.length ? [{ kind: 'separator' as const }] : []),
-            ...model.collections.map((c) => ({ label: colTitle(c), checked: col === c.id, onSelect: () => setCol(c.id) })),
+            ...model.collections.filter((c) => !c.parent).map((c) => ({ label: colTitle(c), checked: col === c.id, onSelect: () => setCol(c.id) })),
           ]}
         />
         <IconBtn label={grid ? 'Show as list' : 'Show as grid'} d={grid ? LIST : GRID} onClick={() => setGrid((g) => !g)} />
@@ -382,7 +407,7 @@ export function CreateVarPop({
 }) {
   const [tab, setTab] = useState<'style' | 'variable'>(styleForm ? 'style' : 'variable');
   // (A library's collections take nothing new here.)
-  const own = localOnly(model.collections);
+  const own = localOnly(model.collections).filter((c) => !c.parent);
   const [col, setCol] = useState<string | undefined>(own[0]?.id);
   const nextName = useMemo(() => {
     const names = new Set(model.vars.filter((v) => v.collection === col).map((v) => v.name));
@@ -476,6 +501,7 @@ function ValuePop({
   type,
   onValue,
   onAlias,
+  onFade,
   onClose,
 }: {
   model: Variables;
@@ -487,14 +513,19 @@ function ValuePop({
   type: VarType;
   onValue: (v: string | number | boolean) => void;
   onAlias: (id: string) => void;
+  /** A colour's opacity: a number variable for it, or (another variable's colour) one of its own. */
+  onFade: (p: { alpha?: number; fade?: string }) => void;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<'custom' | 'libraries'>('alias' in value || alias ? 'libraries' : 'custom');
   const ref = useRef<HTMLDivElement | null>(null);
   useDismiss(ref, onClose);
+  useInView(ref);
   const colour = 'alias' in value ? (resolveVariable(model, value.alias) ?? '#000000') : 'color' in value ? value.color : '#000000';
   const plain = 'alias' in value ? resolveValue(model, value.alias) : 'number' in value ? value.number : 'string' in value ? value.string : 'boolean' in value ? value.boolean : 0; // prettier-ignore
   const { hex, alpha } = splitColour(colour);
+  const fades = pickable(model, 'fade');
+  const fade = ('fade' in value && value.fade && model.vars.find((v) => v.id === value.fade)) || null;
   return (
     <div ref={ref} className="mvs-fx-pop mvs-var-pop" role="dialog" aria-label="Value" style={{ top: at.top, left: at.left }}>
       <div className="mvs-fx-pop-head">
@@ -541,9 +572,46 @@ function ValuePop({
             onPick={onAlias}
           />
         )}
+        {type === 'color' && (tab === 'custom' ? 'color' in value : 'alias' in value) && (
+          <div className="mvs-row mvs-var-fade">
+            <span className="mvs-row-label">Opacity</span>
+            {'alias' in value && !fade && (
+              <NumInput
+                value={Math.round((value.alpha ?? splitColour(colour).alpha) * 100)}
+                onChange={(n) => onFade({ alpha: Math.max(0, Math.min(100, n)) / 100 })}
+              />
+            )}
+            <Pick
+              wide
+              label="Opacity variable"
+              value={fade ? leafOf(fade.name) : 'No variable'}
+              items={[
+                { label: 'No variable', checked: !fade, onSelect: () => onFade({}) },
+                ...(fades.length ? [{ kind: 'separator' as const }] : []),
+                ...fades.map((v) => ({ label: v.name, checked: v.id === fade?.id, onSelect: () => onFade({ fade: v.id }) })),
+              ]}
+            />
+          </div>
+        )}
       </div>
     </div>
   );
+}
+
+/** Keeps a popover whole in the window: one that would run off the bottom moves up (and scrolls when it's taller). */
+function useInView(ref: React.RefObject<HTMLDivElement | null>) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => {
+      const over = el.getBoundingClientRect().bottom - (window.innerHeight - 12);
+      if (over > 0) el.style.top = `${Math.max(12, el.offsetTop - over)}px`;
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [ref]);
 }
 
 /** A number value, typed (Enter keeps it, Esc goes back). */
@@ -696,6 +764,7 @@ export function VariablesManager({
   uses,
   onSelectUses,
   onCopy,
+  onSay,
 }: {
   model: Variables;
   onChange: Edit;
@@ -704,11 +773,16 @@ export function VariablesManager({
   uses?: Map<string, number>;
   onSelectUses?: (id: string) => void;
   onCopy?: (text: string, message: string) => void;
+  onSay?: (message: string) => void;
 }) {
   // (A library's collections can be pointed at, but they change in the library.)
   const own = useMemo(() => localOnly(model.collections), [model]);
   const [colId, setColId] = useState<string | null>(own[0]?.id ?? null);
   const col = own.find((c) => c.id === colId) ?? own[0] ?? null;
+  // An extended collection shows its parent's variables and modes, with its own values over them.
+  const root = (col && rootCollection(model, col.id)) ?? col;
+  const ext = !!col?.parent;
+  const modes = useMemo(() => (col ? modesIn(model, col) : []), [model, col]);
   const [group, setGroup] = useState<string | null>(null);
   const [q, setQ] = useState('');
   // The types shown (none picked shows all), like Figma's filter beside the search.
@@ -719,12 +793,47 @@ export function VariablesManager({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [valuePop, setValuePop] = useState<{ v: string; mode: string; top: number; left: number; alias?: boolean } | null>(null);
-  const [editing, setEditing] = useState<{ v: string; top: number; left: number } | null>(null);
+  const [editing, setEditing] = useState<{ v: string; all?: string[]; top: number; left: number } | null>(null);
   // Drag to reorder (rows, or groups in the side list), like Figma's table.
-  const [drag, setDrag] = useState<{ ids: string[] } | { group: string } | null>(null);
-  const [dropAt, setDropAt] = useState<{ id: string; after: boolean } | { group: string } | null>(null);
+  const [drag, setDrag] = useState<{ ids: string[] } | { group: string } | { col: string } | { mode: string } | null>(null);
+  const [dropAt, setDropAt] = useState<
+    { id: string; after: boolean } | { group: string; into?: boolean } | { col: string } | { mode: string } | { file: true } | null
+  >(null);
+  // Import mode: the file picker, and the mode it's for (null: a new mode for each file).
+  const files = useRef<HTMLInputElement | null>(null);
+  const importTo = useRef<string | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
 
+  const duplicateRows = (ids: string[]) => {
+    let m = model;
+    const made: string[] = [];
+    for (const id of ids) {
+      const next = duplicateVariable(m, id);
+      m = next.model;
+      made.push(next.id);
+    }
+    onChange(m);
+    setPicked(made);
+  };
+  /* Copied variables wait in the browser's storage: pasted in any collection, also in another file or tab. */
+  const copyRows = (ids: string[]) => {
+    const clip = copyVariables(model, ids);
+    try {
+      localStorage.setItem(VAR_CLIP, JSON.stringify(clip));
+      onSay?.(ids.length > 1 ? `${ids.length} variables copied` : 'Variable copied');
+    } catch {
+      onSay?.('Too much to copy');
+    }
+  };
+  const pasteRows = () => {
+    const clip = heldVars();
+    if (!clip || ext) return;
+    const made = pasteVariables(model, clip, root?.id);
+    onChange(made.model);
+    setColId(made.model.vars.find((v) => v.id === [...made.ids.values()][0])?.collection ?? colId);
+    setPicked([...made.ids.values()]);
+  };
+  const shownRef = useRef<string[]>([]);
   // Esc closes the window (when no menu or popover is open on top), like Figma's.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -736,22 +845,41 @@ export function VariablesManager({
       if (!typing && (e.key === 'Delete' || e.key === 'Backspace') && picked.length && !renaming) {
         e.preventDefault();
         e.stopPropagation();
+        if (ext) return;
         onChange(removeVariables(model, picked));
         setPicked([]);
       }
-      if (!typing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && picked.length) {
+      const cmd = !typing && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey ? e.key.toLowerCase() : '';
+      // ⌘D or ⇧Enter duplicates, like Figma's.
+      if (!ext && picked.length && !renaming && (cmd === 'd' || (!typing && e.shiftKey && e.key === 'Enter'))) {
         e.preventDefault();
         e.stopPropagation();
-        let m = model;
-        for (const id of picked) m = duplicateVariable(m, id).model;
-        onChange(m);
+        duplicateRows(picked);
+      }
+      if (cmd === 'a' && shownRef.current.length) {
+        e.preventDefault();
+        e.stopPropagation();
+        setPicked(shownRef.current);
+      }
+      if (cmd === 'c' || cmd === 'v' || cmd === 'x') {
+        // (Nothing on the canvas behind is copied or pasted.)
+        e.preventDefault();
+        e.stopPropagation();
+        if (cmd === 'v') pasteRows();
+        else if (picked.length) {
+          copyRows(picked);
+          if (cmd === 'x' && !ext) {
+            onChange(removeVariables(model, picked));
+            setPicked([]);
+          }
+        }
       }
     };
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
-  }, [menu, valuePop, editing, renaming, picked, model, onChange, onClose]);
+  });
 
-  const vars = useMemo(() => (col ? model.vars.filter((v) => v.collection === col.id) : []), [model, col]);
+  const vars = useMemo(() => (root ? model.vars.filter((v) => v.collection === root.id) : []), [model, root]);
   const groups = useMemo(() => {
     const out: { g: string; n: number }[] = [];
     for (const v of vars) {
@@ -769,9 +897,12 @@ export function VariablesManager({
   const shown = vars.filter(
     (v) =>
       (group === null || groupOf(v.name) === group || groupOf(v.name).startsWith(`${group}/`)) &&
-      v.name.toLowerCase().includes(q.trim().toLowerCase()) &&
+      matches(model, v, q) &&
       (!only.length || only.includes(typeOf(v))),
   );
+  useEffect(() => {
+    shownRef.current = shown.map((v) => v.id);
+  });
   // Ungrouped variables first, then each group in order, like Figma's table.
   const byGroup = [...new Set(shown.map((v) => groupOf(v.name)))]
     .sort((a, b) => (a === '' ? -1 : b === '' ? 1 : 0))
@@ -780,7 +911,67 @@ export function VariablesManager({
   const setVar = (id: string, patch: Partial<ColourVariable>, key?: string) =>
     onChange({ ...model, vars: model.vars.map((v) => (v.id === id ? { ...v, ...patch } : v)) }, key ?? null);
   const setValue = (v: ColourVariable, mode: string, value: ColourVariable['values'][string], key?: string) =>
-    setVar(v.id, { values: { ...v.values, [mode]: value } }, key);
+    onChange(setValueIn(model, v.id, mode, value), key ?? null);
+  /** A colour typed or picked keeps the variable its opacity follows, until the opacity itself is changed. */
+  const colourValue = (v: ColourVariable, mode: string, colour: string): VarValue => {
+    const was = valueIn(model, v, mode);
+    return 'color' in was && was.fade && splitColour(was.color).alpha === splitColour(colour).alpha ? { color: colour, fade: was.fade } : { color: colour };
+  };
+
+  /* Design tokens: a file per mode, in and out, like Figma's. */
+  const saveMode = (mode: string) => {
+    if (!col) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([exportMode(model, col.id, mode)], { type: 'application/json' }));
+    a.download = tokenFileName(model, col.id, mode);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  const takeFiles = async (list: File[], mode: string | null) => {
+    const read = await Promise.all(list.map(async (f) => ({ name: modeNameOf(f.name), tokens: readTokens(await f.text()) })));
+    const good = read.flatMap((f) => (f.tokens ? [{ name: f.name, tokens: f.tokens }] : []));
+    if (!good.length || good.length < read.length) return onSay?.('That isn’t a design tokens file');
+    if (mode && col) {
+      const made = importMode(model, mode, col.id, good[0].tokens);
+      if (made.changed) onChange(made.model);
+      return onSay?.(
+        made.changed ? `${made.changed} ${made.changed === 1 ? 'value' : 'values'} imported` : 'Nothing to change: no variable has these names and types',
+      );
+    }
+    // An empty collection takes its modes from the files; one with variables gets a new mode for each.
+    const base = col && !ext ? { model, id: col.id } : addCollection(model, good.length === 1 ? good[0].name : undefined);
+    if (!base.model.vars.some((v) => v.collection === base.id)) {
+      const made = importModes(base.model, base.id, good);
+      if (!made.made) return onSay?.('These files have no variable in common');
+      onChange(made.model);
+      setColId(base.id);
+      return onSay?.(`${made.made} ${made.made === 1 ? 'variable' : 'variables'} imported`);
+    }
+    let m = base.model;
+    let n = 0;
+    for (const f of good) {
+      const added = addMode(m, base.id);
+      m = {
+        ...added.model,
+        collections: added.model.collections.map((c) =>
+          c.id === base.id ? { ...c, modes: c.modes.map((x) => (x.id === added.id ? { ...x, name: f.name } : x)) } : c,
+        ),
+      };
+      const made = importMode(m, added.id, base.id, f.tokens);
+      m = made.model;
+      n += made.changed;
+    }
+    if (!n) return onSay?.('Nothing to import: no variable has these names and types');
+    onChange(m);
+    onSay?.(`${good.length === 1 ? 'Mode' : `${good.length} modes`} imported`);
+  };
+  const pickFiles = (mode: string | null) => {
+    importTo.current = mode;
+    if (files.current) {
+      files.current.multiple = !mode;
+      files.current.click();
+    }
+  };
   const newVariable = (type: VarType) => {
     const blank = BLANK[type];
     const base = VAR_TYPES.find((x) => x.type === type)!.label;
@@ -814,19 +1005,36 @@ export function VariablesManager({
               { kind: 'separator' as const },
             ]
           : []),
-        ...(ids.length === 1
+        // (An extended collection changes values only; names and places are its parent's.)
+        ...(ext
           ? [
-              { label: 'Edit variable', onSelect: () => setEditing({ v: v.id, top: y, left: x }) },
-              { label: 'Rename', onSelect: () => setRenaming(v.id) },
+              {
+                label: ids.length > 1 ? 'Reset changes' : 'Reset change',
+                disabled: !ids.some((id) => modes.some((m) => isOver(model, id, m.id))),
+                onSelect: () => onChange(ids.reduce((m, id) => modes.reduce((x, md) => setValueIn(x, id, md.id, null), m), model)),
+              },
+              { label: ids.length > 1 ? 'Copy variables' : 'Copy variable', shortcut: '⌘C', onSelect: () => copyRows(ids) },
             ]
           : []),
+      ],
+    });
+    if (ext) return;
+    setMenu((was) => ({
+      x,
+      y,
+      items: [
+        ...(was?.items ?? []),
+        {
+          label: ids.length === 1 ? 'Edit variable' : `Edit ${ids.length} variables`,
+          onSelect: () => setEditing({ v: v.id, all: ids, top: y, left: x }),
+        },
+        ...(ids.length === 1 ? [{ label: 'Rename', onSelect: () => setRenaming(v.id) }] : []),
+        { label: ids.length > 1 ? 'Copy variables' : 'Copy variable', shortcut: '⌘C', onSelect: () => copyRows(ids) },
+        { label: 'Paste', shortcut: '⌘V', disabled: !heldVars(), onSelect: pasteRows },
         {
           label: ids.length > 1 ? `Duplicate ${ids.length} variables` : 'Duplicate variable',
-          onSelect: () => {
-            let m = model;
-            for (const id of ids) m = duplicateVariable(m, id).model;
-            onChange(m);
-          },
+          shortcut: '⌘D',
+          onSelect: () => duplicateRows(ids),
         },
         {
           label: ids.length > 1 ? 'New group with selection' : 'New group with variable',
@@ -848,10 +1056,16 @@ export function VariablesManager({
           },
         },
       ],
-    });
+    }));
   };
   const modeMenu = (mode: string, x: number, y: number) => {
     if (!col) return;
+    const files2 = [
+      { label: 'Import mode…', onSelect: () => pickFiles(mode) },
+      { label: 'Export mode', disabled: !vars.length, onSelect: () => saveMode(mode) },
+    ];
+    if (ext) return setMenu({ x, y, items: files2 });
+    const at = col.modes.findIndex((m) => m.id === mode);
     setMenu({
       x,
       y,
@@ -863,6 +1077,7 @@ export function VariablesManager({
             const made = addMode(model, col.id);
             const m = made.model;
             onChange({
+              ...m,
               collections: m.collections.map((c) =>
                 c.id === col.id
                   ? {
@@ -875,24 +1090,27 @@ export function VariablesManager({
             });
           },
         },
-        ...(col.modes[0].id === mode
-          ? []
-          : [
-              {
-                label: 'Set as default mode',
-                onSelect: () =>
-                  onChange({
-                    ...model,
-                    collections: model.collections.map((c) =>
-                      c.id === col.id ? { ...c, modes: [...c.modes.filter((md) => md.id === mode), ...c.modes.filter((md) => md.id !== mode)] } : c,
-                    ),
-                  }),
-              },
-            ]),
+        ...(at > 0
+          ? [
+              { label: 'Set as default mode', onSelect: () => onChange(moveMode(model, col.id, mode, 0)) },
+              { label: 'Move left', onSelect: () => onChange(moveMode(model, col.id, mode, at - 1)) },
+            ]
+          : []),
+        ...(at < col.modes.length - 1 ? [{ label: 'Move right', onSelect: () => onChange(moveMode(model, col.id, mode, at + 1)) }] : []),
+        { kind: 'separator' },
+        ...files2,
         { kind: 'separator' },
         { label: 'Delete mode', disabled: col.modes.length < 2, onSelect: () => onChange(removeMode(model, col.id, mode)) },
       ],
     });
+  };
+  const extend = (id: string) => {
+    const made = extendCollection(model, id);
+    onChange(made.model);
+    setColId(made.id);
+    setGroup(null);
+    setPicked([]);
+    setRenaming(`col:${made.id}`);
   };
   const colMenu = (id: string, x: number, y: number) =>
     setMenu({
@@ -909,6 +1127,8 @@ export function VariablesManager({
             setGroup(null);
           },
         },
+        { label: 'Extend collection', onSelect: () => extend(id) },
+        { label: 'Sort A to Z', disabled: own.length < 2, onSelect: () => onChange(sortCollections(model)) },
         { kind: 'separator' },
         {
           label: 'Delete collection',
@@ -925,6 +1145,15 @@ export function VariablesManager({
       y,
       items: [
         { label: 'Rename group', onSelect: () => setRenaming(`group:${g}`) },
+        {
+          label: 'Duplicate group',
+          onSelect: () => {
+            if (!root) return;
+            const made = duplicateGroup(model, root.id, g);
+            onChange(made.model);
+            setGroup(made.group);
+          },
+        },
         {
           label: 'Ungroup',
           onSelect: () => {
@@ -977,10 +1206,16 @@ export function VariablesManager({
     }
     onChange(moveVariables(model, drag.ids, before, groupOf(target.name)));
   };
-  const dropOnGroup = (g: string) => {
-    if (!drag || !col) return;
+  const dropOnGroup = (g: string, into = false) => {
+    if (!drag || !col || ext) return;
     if ('ids' in drag) onChange(moveVariables(model, drag.ids, null, g));
-    else if (drag.group !== g && !g.startsWith(`${drag.group}/`)) onChange(moveGroup(model, col.id, drag.group, g || null));
+    else if (!('group' in drag)) return;
+    else if (into || !g) {
+      // Dropped on the middle of another group: inside it; on All: out of its group.
+      const made = nestGroup(model, col.id, drag.group, g);
+      if (made.model !== model) onChange(made.model);
+      if (group === drag.group) setGroup(made.group);
+    } else if (drag.group !== g && !g.startsWith(`${drag.group}/`)) onChange(moveGroup(model, col.id, drag.group, g || null));
   };
   const endDrag = () => {
     setDrag(null);
@@ -991,6 +1226,13 @@ export function VariablesManager({
       x,
       y,
       items: [
+        {
+          label: modes.length > 1 ? 'Export modes' : 'Export mode',
+          disabled: !vars.length,
+          onSelect: () => modes.forEach((m, i) => setTimeout(() => saveMode(m.id), i * 250)),
+        },
+        { label: 'Import modes…', onSelect: () => pickFiles(null) },
+        { kind: 'separator' },
         { label: 'Copy as CSS', disabled: !model.vars.length || !onCopy, onSelect: () => onCopy?.(variablesCss(model), 'CSS variables copied') },
         { label: 'Copy as JSON tokens', disabled: !model.vars.length || !onCopy, onSelect: () => onCopy?.(variablesJson(model), 'Design tokens copied') },
       ],
@@ -999,6 +1241,18 @@ export function VariablesManager({
   const editVar = editing ? model.vars.find((v) => v.id === editing.v) : null;
   return (
     <div className={`mvs-vars-scrim${full ? ' is-full' : ''}`} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <input
+        ref={files}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        aria-label="Import modes"
+        onChange={(e) => {
+          const list = [...(e.target.files ?? [])];
+          e.target.value = '';
+          if (list.length) void takeFiles(list, importTo.current);
+        }}
+      />
       <div ref={ref} className="mvs-vars" role="dialog" aria-label="Variables">
         <aside className="mvs-vars-side">
           <div className="mvs-vars-side-head">
@@ -1006,12 +1260,27 @@ export function VariablesManager({
             <IconBtn
               label="Create collection"
               d={PLUS}
-              onClick={() => {
-                const made = addCollection(model);
-                onChange(made.model);
-                setColId(made.id);
-                setGroup(null);
-                setRenaming(`col:${made.id}`);
+              onClick={(e) => {
+                const fresh = () => {
+                  const made = addCollection(model);
+                  onChange(made.model);
+                  setColId(made.id);
+                  setGroup(null);
+                  setRenaming(`col:${made.id}`);
+                };
+                // A library's collections can be extended here, like Figma's.
+                const libs = model.collections.filter((c) => c.lib && !c.parent);
+                if (!libs.length) return fresh();
+                const r = e.currentTarget.getBoundingClientRect();
+                setMenu({
+                  x: r.left,
+                  y: r.bottom + 4,
+                  items: [
+                    { label: 'New collection', onSelect: fresh },
+                    { kind: 'separator' },
+                    ...libs.map((c) => ({ label: `Extend ${c.lib!.name} / ${c.name}`, onSelect: () => extend(c.id) })),
+                  ],
+                });
               }}
             />
           </div>
@@ -1019,7 +1288,30 @@ export function VariablesManager({
             <button
               key={c.id}
               type="button"
-              className={`mvs-vars-item${c.id === col?.id ? ' is-on' : ''}`}
+              className={`mvs-vars-item${c.id === col?.id ? ' is-on' : ''}${c.parent ? ' is-ext' : ''}${dropAt && 'col' in dropAt && dropAt.col === c.id ? ' is-drop-before' : ''}`}
+              title={c.parent ? `Extends ${model.collections.find((x) => x.id === c.parent)?.name ?? ''}` : undefined}
+              draggable={renaming !== `col:${c.id}`}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', c.name);
+                setDrag({ col: c.id });
+              }}
+              onDragEnd={endDrag}
+              onDragOver={(e) => {
+                if (!drag || !('col' in drag)) return;
+                e.preventDefault();
+                setDropAt({ col: c.id });
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (drag && 'col' in drag) {
+                  // (Dragged down it goes after the one it's dropped on.)
+                  const at = own.findIndex((x) => x.id === c.id);
+                  const down = own.findIndex((x) => x.id === drag.col) < at;
+                  onChange(moveCollection(model, drag.col, down ? (own[at + 1]?.id ?? null) : c.id));
+                }
+                endDrag();
+              }}
               onClick={() => {
                 setColId(c.id);
                 setGroup(null);
@@ -1040,7 +1332,7 @@ export function VariablesManager({
                   if (v) onChange({ ...model, collections: model.collections.map((x) => (x.id === c.id ? { ...x, name: v } : x)) });
                 }}
               />
-              <em>{model.vars.filter((v) => v.collection === c.id).length}</em>
+              <em>{model.vars.filter((v) => v.collection === (rootCollection(model, c.id)?.id ?? c.id)).length}</em>
             </button>
           ))}
           {col && (
@@ -1053,7 +1345,7 @@ export function VariablesManager({
                 className={`mvs-vars-item${group === null ? ' is-on' : ''}${dropAt && 'group' in dropAt && dropAt.group === '' ? ' is-drop' : ''}`}
                 onClick={() => setGroup(null)}
                 onDragOver={(e) => {
-                  if (!drag || !('ids' in drag)) return;
+                  if (!drag || !('ids' in drag || ('group' in drag && drag.group.includes('/')))) return;
                   e.preventDefault();
                   setDropAt({ group: '' });
                 }}
@@ -1070,10 +1362,10 @@ export function VariablesManager({
                 <button
                   key={g}
                   type="button"
-                  className={`mvs-vars-item${group === g ? ' is-on' : ''}${dropAt && 'group' in dropAt && dropAt.group === g ? ' is-drop' : ''}`}
+                  className={`mvs-vars-item${group === g ? ' is-on' : ''}${dropAt && 'group' in dropAt && dropAt.group === g ? (dropAt.into ? ' is-drop' : ' is-drop-before') : ''}`}
                   style={{ paddingLeft: 10 + (g.split('/').length - 1) * 12 }}
                   onClick={() => setGroup(g)}
-                  draggable={renaming !== `group:${g}`}
+                  draggable={!ext && renaming !== `group:${g}`}
                   onDragStart={(e) => {
                     e.dataTransfer.effectAllowed = 'move';
                     e.dataTransfer.setData('text/plain', g);
@@ -1081,25 +1373,27 @@ export function VariablesManager({
                   }}
                   onDragEnd={endDrag}
                   onDragOver={(e) => {
-                    if (!drag) return;
+                    if (!drag || !('ids' in drag || 'group' in drag)) return;
                     e.preventDefault();
-                    setDropAt({ group: g });
+                    // A group over the top edge goes before; over the rest, inside.
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setDropAt({ group: g, into: 'ids' in drag || e.clientY > r.top + r.height * 0.35 });
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    dropOnGroup(g);
+                    dropOnGroup(g, !!dropAt && 'group' in dropAt && dropAt.into);
                     endDrag();
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    groupMenu(g, e.clientX, e.clientY);
+                    if (!ext) groupMenu(g, e.clientX, e.clientY);
                   }}
                 >
                   <NameCell
                     value={leafOf(g)}
                     editing={renaming === `group:${g}`}
-                    onStart={() => setRenaming(`group:${g}`)}
+                    onStart={() => !ext && setRenaming(`group:${g}`)}
                     onDone={(v) => {
                       setRenaming(null);
                       if (v && v !== leafOf(g)) renameGroup(g, v);
@@ -1141,7 +1435,7 @@ export function VariablesManager({
               }}
             />
             <IconBtn
-              label="Export variables"
+              label="Import and export"
               d={EXPORT}
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect();
@@ -1156,27 +1450,66 @@ export function VariablesManager({
             <IconBtn label="Close" d={CLOSE} onClick={onClose} />
           </header>
           {col ? (
-            <div className="mvs-vars-table" role="grid" aria-label={`${col.name} variables`}>
-              <div
-                className="mvs-vars-row is-head"
-                style={{ gridTemplateColumns: `minmax(180px, 1.2fr) repeat(${col.modes.length}, minmax(200px, 1fr)) 40px` }}
-              >
+            <div
+              className={`mvs-vars-table${dropAt && 'file' in dropAt ? ' is-drop' : ''}`}
+              role="grid"
+              aria-label={`${col.name} variables`}
+              onContextMenu={(e) => {
+                if (ext) return;
+                e.preventDefault();
+                setMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Paste', shortcut: '⌘V', disabled: !heldVars(), onSelect: pasteRows }] });
+              }}
+              // Token files dropped here come in as modes, like Figma's.
+              onDragOver={(e) => {
+                if (drag || !e.dataTransfer.types.includes('Files')) return;
+                e.preventDefault();
+                setDropAt({ file: true });
+              }}
+              onDragLeave={(e) => !drag && e.target === e.currentTarget && setDropAt(null)}
+              onDrop={(e) => {
+                const list = [...e.dataTransfer.files];
+                if (!list.length) return;
+                e.preventDefault();
+                setDropAt(null);
+                void takeFiles(list, null);
+              }}
+            >
+              <div className="mvs-vars-row is-head" style={{ gridTemplateColumns: `minmax(180px, 1.2fr) repeat(${modes.length}, minmax(200px, 1fr)) 40px` }}>
                 <span>Name</span>
-                {col.modes.map((md) => (
+                {modes.map((md) => (
                   <span
                     key={md.id}
-                    className="mvs-vars-mode"
+                    className={`mvs-vars-mode${dropAt && 'mode' in dropAt && dropAt.mode === md.id ? ' is-drop' : ''}`}
+                    draggable={!ext && modes.length > 1 && renaming !== `mode:${md.id}`}
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', md.name);
+                      setDrag({ mode: md.id });
+                    }}
+                    onDragEnd={endDrag}
+                    onDragOver={(e) => {
+                      if (!drag || !('mode' in drag)) return;
+                      e.preventDefault();
+                      setDropAt({ mode: md.id });
+                    }}
+                    onDrop={(e) => {
+                      if (!drag || !('mode' in drag)) return;
+                      e.preventDefault();
+                      const to = modes.findIndex((m) => m.id === md.id);
+                      onChange(moveMode(model, col.id, drag.mode, to));
+                      endDrag();
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
                       modeMenu(md.id, e.clientX, e.clientY);
                     }}
                   >
-                    {col.modes.length > 1 || renaming === `mode:${md.id}` ? (
+                    {modes.length > 1 || renaming === `mode:${md.id}` ? (
                       <NameCell
                         value={md.name}
                         editing={renaming === `mode:${md.id}`}
-                        onStart={() => setRenaming(`mode:${md.id}`)}
+                        onStart={() => !ext && setRenaming(`mode:${md.id}`)}
                         onDone={(v) => {
                           setRenaming(null);
                           if (v)
@@ -1189,15 +1522,13 @@ export function VariablesManager({
                         }}
                       />
                     ) : (
-                      <span className="mvs-var-name-text" onDoubleClick={() => setRenaming(`mode:${md.id}`)}>
+                      <span className="mvs-var-name-text" onDoubleClick={() => !ext && setRenaming(`mode:${md.id}`)}>
                         Value
                       </span>
                     )}
                   </span>
                 ))}
-                <span>
-                  <IconBtn label="Add mode" d={PLUS} onClick={() => onChange(addMode(model, col.id).model)} />
-                </span>
+                <span>{!ext && <IconBtn label="Add mode" d={PLUS} onClick={() => onChange(addMode(model, col.id).model)} />}</span>
               </div>
               {byGroup.map(({ g, vars: rows }) => (
                 <div key={g || '-'}>
@@ -1206,7 +1537,7 @@ export function VariablesManager({
                     <div
                       key={v.id}
                       className={`mvs-vars-row${picked.includes(v.id) ? ' is-on' : ''}${dropAt && 'id' in dropAt && dropAt.id === v.id ? (dropAt.after ? ' is-drop-after' : ' is-drop-before') : ''}`}
-                      draggable={renaming !== v.id}
+                      draggable={!ext && renaming !== v.id}
                       onDragStart={(e) => {
                         if ((e.target as HTMLElement).closest('input')) return e.preventDefault();
                         const ids = picked.includes(v.id) ? picked : [v.id];
@@ -1227,10 +1558,11 @@ export function VariablesManager({
                         if (dropAt && 'id' in dropAt) dropRows(v, dropAt.after);
                         endDrag();
                       }}
-                      style={{ gridTemplateColumns: `minmax(180px, 1.2fr) repeat(${col.modes.length}, minmax(200px, 1fr)) 40px` }}
+                      style={{ gridTemplateColumns: `minmax(180px, 1.2fr) repeat(${modes.length}, minmax(200px, 1fr)) 40px` }}
                       onClick={(e) => {
                         if (e.shiftKey && picked.length) {
-                          const order = shown.map((x) => x.id);
+                          // (As they're listed, not as they were made.)
+                          const order = byGroup.flatMap((g) => g.vars).map((x) => x.id);
                           const a = order.indexOf(picked[picked.length - 1]);
                           const b = order.indexOf(v.id);
                           setPicked(order.slice(Math.min(a, b), Math.max(a, b) + 1));
@@ -1248,7 +1580,7 @@ export function VariablesManager({
                         <NameCell
                           value={leafOf(v.name)}
                           editing={renaming === v.id}
-                          onStart={() => setRenaming(v.id)}
+                          onStart={() => !ext && setRenaming(v.id)}
                           onDone={(name) => {
                             setRenaming(null);
                             if (!name) return;
@@ -1259,19 +1591,60 @@ export function VariablesManager({
                         />
                         {v.hidden && <em className="mvs-vars-flag">Hidden</em>}
                       </span>
-                      {col.modes.map((md) => {
-                        const val = v.values[md.id] ?? blankValue(v);
+                      {modes.map((md) => {
+                        const val = valueIn(model, v, md.id);
+                        const over = isOver(model, v.id, md.id);
                         const target = 'alias' in val ? model.vars.find((x) => x.id === val.alias) : null;
                         const openValue = (e: React.MouseEvent<HTMLElement>, alias = false) => {
                           const r = e.currentTarget.getBoundingClientRect();
                           setValuePop({ v: v.id, mode: md.id, top: r.bottom + 6, left: r.left, alias });
                         };
                         return (
-                          <span key={md.id} className="mvs-vars-cell" onClick={(e) => e.stopPropagation()}>
+                          <span
+                            key={md.id}
+                            className={`mvs-vars-cell${over ? ' is-over' : ''}`}
+                            title={over ? 'Changed here. Right-click to reset' : undefined}
+                            onClick={(e) => e.stopPropagation()}
+                            onContextMenu={(e) => {
+                              // A value's own menu, like Figma's.
+                              if ((e.target as HTMLElement).closest('input, textarea') === document.activeElement) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const r = e.currentTarget.getBoundingClientRect();
+                              setMenu({
+                                x: e.clientX,
+                                y: e.clientY,
+                                items: [
+                                  {
+                                    label: 'alias' in val ? 'Change alias' : 'Create alias',
+                                    onSelect: () => setValuePop({ v: v.id, mode: md.id, top: r.bottom + 6, left: r.left, alias: true }),
+                                  },
+                                  ...('alias' in val
+                                    ? [
+                                        {
+                                          label: 'Detach alias',
+                                          onSelect: () =>
+                                            setValue(v, md.id, asValue(typeOf(v), resolveValue(model, v.id, { [root!.id]: md.id }) ?? BLANK[typeOf(v)])),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(modes.length > 1 && !ext
+                                    ? [
+                                        {
+                                          label: 'Use this value in every mode',
+                                          onSelect: () => setVar(v.id, { values: Object.fromEntries(modes.map((m) => [m.id, val])) }),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(over ? [{ label: 'Reset change', onSelect: () => onChange(setValueIn(model, v.id, md.id, null)) }] : []),
+                                ],
+                              });
+                            }}
+                          >
                             {'alias' in val ? (
                               <>
                                 <button type="button" className="mvs-var-value-pill is-alias" onClick={(e) => openValue(e)}>
-                                  {target ? <VarMark model={model} v={target} modes={{ [col.id]: md.id }} /> : <TypeMark type={typeOf(v)} />}
+                                  {target ? <VarMark model={model} v={target} modes={{ [root!.id]: md.id }} /> : <TypeMark type={typeOf(v)} />}
                                   <span>{target ? leafOf(target.name) : 'Missing'}</span>
                                 </button>
                                 <span className="mvs-vars-link">
@@ -1279,7 +1652,7 @@ export function VariablesManager({
                                     label="Detach variable"
                                     d={DETACH}
                                     onClick={() => {
-                                      const was = resolveValue(model, val.alias, { [col.id]: md.id });
+                                      const was = resolveValue(model, v.id, { [root!.id]: md.id });
                                       setValue(v, md.id, asValue(typeOf(v), was ?? BLANK[typeOf(v)]));
                                     }}
                                   />
@@ -1296,12 +1669,12 @@ export function VariablesManager({
                                 ) : (
                                   <>
                                     <button type="button" className="mvs-var-chip-btn" aria-label="Edit value" onClick={(e) => openValue(e)}>
-                                      <VarChip colour={val.color} />
+                                      <VarChip colour={resolveVariable(model, v.id, { [root!.id]: md.id })} />
                                     </button>
                                     <HexAlpha
                                       hex={splitColour(val.color).hex}
                                       alpha={splitColour(val.color).alpha}
-                                      onChange={(h, a) => setValue(v, md.id, { color: joinColour(h, a) }, `var:${v.id}:${md.id}`)}
+                                      onChange={(h, a) => setValue(v, md.id, colourValue(v, md.id, joinColour(h, a)), `var:${v.id}:${md.id}`)}
                                     />
                                   </>
                                 )}
@@ -1313,14 +1686,14 @@ export function VariablesManager({
                           </span>
                         );
                       })}
-                      <span className="mvs-vars-link" onClick={(e) => e.stopPropagation()}>
+                      <span className="mvs-vars-link" hidden={ext} onClick={(e) => e.stopPropagation()}>
                         <IconBtn
                           label="Edit variable"
                           d={SLIDERS}
                           on={editing?.v === v.id}
                           onClick={(e) => {
                             const r = e.currentTarget.getBoundingClientRect();
-                            setEditing({ v: v.id, top: r.bottom + 6, left: r.right - 280 });
+                            setEditing({ v: v.id, all: picked.includes(v.id) ? picked : [v.id], top: r.bottom + 6, left: r.right - 280 });
                           }}
                         />
                       </span>
@@ -1340,6 +1713,7 @@ export function VariablesManager({
               type="button"
               className="mvs-vars-create"
               aria-haspopup="menu"
+              hidden={ext}
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect();
                 setMenu({
@@ -1352,6 +1726,7 @@ export function VariablesManager({
               <Glyph d={PLUS} size={14} />
               Create variable
             </button>
+            {ext && <span className="mvs-side-hint">Names and modes come from {root?.name}. Change a value to make it this collection’s own.</span>}
           </footer>
         </section>
       </div>
@@ -1363,21 +1738,46 @@ export function VariablesManager({
           return (
             <ValuePop
               model={model}
-              value={v.values[valuePop.mode] ?? blankValue(v)}
+              value={valueIn(model, v, valuePop.mode)}
               self={v.id}
               type={typeOf(v)}
               alias={valuePop.alias}
-              onValue={(x) => setValue(v, valuePop.mode, asValue(typeOf(v), x), typeOf(v) === 'color' ? `var:${v.id}:${valuePop.mode}` : undefined)}
+              onValue={(x) =>
+                setValue(
+                  v,
+                  valuePop.mode,
+                  typeOf(v) === 'color' ? colourValue(v, valuePop.mode, String(x)) : asValue(typeOf(v), x),
+                  typeOf(v) === 'color' ? `var:${v.id}:${valuePop.mode}` : undefined,
+                )
+              }
               at={{ top: Math.min(valuePop.top, window.innerHeight - 420), left: Math.min(valuePop.left, window.innerWidth - 300) }}
               onAlias={(id) => {
                 setValue(v, valuePop.mode, { alias: id });
                 setValuePop(null);
               }}
+              onFade={(more) => {
+                const was = valueIn(model, v, valuePop.mode);
+                setValue(
+                  v,
+                  valuePop.mode,
+                  'alias' in was ? { alias: was.alias, ...more } : 'color' in was ? { color: was.color, ...(more.fade ? { fade: more.fade } : {}) } : was,
+                );
+              }}
               onClose={() => setValuePop(null)}
             />
           );
         })()}
-      {editVar && editing && <EditVarPop v={editVar} at={editing} onChange={(patch) => setVar(editVar.id, patch)} onClose={() => setEditing(null)} />}
+      {editVar && editing && (
+        <EditVarPop
+          vs={editing.all && editing.all.length > 1 ? model.vars.filter((v) => editing.all!.includes(v.id)) : [editVar]}
+          at={editing}
+          onChange={(patch) => {
+            const ids = editing.all && editing.all.length > 1 ? editing.all : [editVar.id];
+            onChange({ ...model, vars: model.vars.map((v) => (ids.includes(v.id) ? { ...v, ...patch } : v)) });
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </div>
   );
 }
@@ -1392,7 +1792,20 @@ const asValue = (type: VarType, x: string | number | boolean): VarValue =>
         ? { boolean: x === true }
         : { color: String(x) };
 
+const VAR_CLIP = 'mvs-var-clip';
+const heldVars = (): VarClip | null => {
+  try {
+    const c = JSON.parse(localStorage.getItem(VAR_CLIP) ?? 'null') as VarClip | null;
+    return c && Array.isArray(c.vars) && c.vars.length ? c : null;
+  } catch {
+    return null;
+  }
+};
+
 const SCOPE_LABELS: Record<VarScope, string> = {
+  frame: 'Frame fill',
+  fade: 'Colour opacity',
+  'effect-size': 'Effects',
   fill: 'Shape fill',
   text: 'Text fill',
   stroke: 'Stroke',
@@ -1411,39 +1824,48 @@ const SCOPE_LABELS: Record<VarScope, string> = {
   paragraph: 'Paragraph spacing',
   indent: 'Paragraph indent',
   visible: 'Layer visibility',
+  variant: 'Variant property',
 };
 
 /** Edit variable, like Figma's: name, description, where it can be used, and hiding it from the picker. */
 function EditVarPop({
-  v,
+  vs,
   at,
   onChange,
   onClose,
 }: {
-  v: ColourVariable;
+  /** One, or several changed together (their scopes and hiding). */
+  vs: ColourVariable[];
   at: { top: number; left: number };
   onChange: (p: Partial<ColourVariable>) => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useDismiss(ref, onClose);
-  const SCOPES = SCOPES_OF[typeOf(v)].map((id) => ({ id, label: SCOPE_LABELS[id] }));
-  const scopes = v.scopes?.length ? v.scopes : SCOPES.map((s) => s.id);
+  useInView(ref);
+  const [v] = vs;
+  const many = vs.length > 1;
+  const title = many ? `Edit ${vs.length} variables` : 'Edit variable';
+  // (Several share only what one kind has.)
+  const SCOPES = vs.every((x) => typeOf(x) === typeOf(v)) ? SCOPES_OF[typeOf(v)].map((id) => ({ id, label: SCOPE_LABELS[id] })) : [];
+  const has = (x: ColourVariable, id: VarScope) => !x.scopes?.length || x.scopes.includes(id);
+  const scopes = SCOPES.map((s) => s.id).filter((id) => vs.every((x) => has(x, id)));
+  const some = (id: VarScope) => !scopes.includes(id) && vs.some((x) => has(x, id));
   const all = scopes.length === SCOPES.length;
   return (
     <div
       ref={ref}
       className="mvs-fx-pop mvs-var-pop mvs-var-edit"
       role="dialog"
-      aria-label="Edit variable"
-      style={{ top: Math.min(at.top, window.innerHeight - 380), left: Math.min(at.left, window.innerWidth - 300) }}
+      aria-label={title}
+      style={{ top: at.top, left: Math.min(at.left, window.innerWidth - 300) }}
     >
       <div className="mvs-fx-pop-head">
-        <span className="mvs-paint-pop-title">Edit variable</span>
+        <span className="mvs-paint-pop-title">{title}</span>
         <IconBtn label="Close" d={CLOSE} onClick={onClose} />
       </div>
       <div className="mvs-fx-pop-body">
-        <div className="mvs-row">
+        <div className="mvs-row" hidden={many}>
           <span className="mvs-row-label">Name</span>
           <input
             className="mvs-field mvs-field--wide"
@@ -1456,6 +1878,7 @@ function EditVarPop({
         </div>
         <textarea
           className="mvs-field mvs-var-desc"
+          hidden={many}
           defaultValue={v.description ?? ''}
           placeholder="Description"
           aria-label="Description"
@@ -1464,7 +1887,12 @@ function EditVarPop({
         <div className="mvs-var-scopes" hidden={!SCOPES.length}>
           <span className="mvs-row-label">Scoping</span>
           <label className="mvs-check">
-            <input type="checkbox" checked={all} onChange={() => onChange({ scopes: all ? [SCOPES[0].id] : undefined })} />
+            <input
+              type="checkbox"
+              checked={all}
+              ref={(el) => void (el && (el.indeterminate = !all && vs.some((x) => !x.scopes?.length)))}
+              onChange={() => onChange({ scopes: all ? [SCOPES[0].id] : undefined })}
+            />
             <span>All supported properties</span>
           </label>
           {SCOPES.map((s) => (
@@ -1472,6 +1900,7 @@ function EditVarPop({
               <input
                 type="checkbox"
                 checked={scopes.includes(s.id)}
+                ref={(el) => void (el && (el.indeterminate = some(s.id)))}
                 onChange={() => {
                   const next = scopes.includes(s.id) ? scopes.filter((x) => x !== s.id) : [...scopes, s.id];
                   onChange({ scopes: next.length === SCOPES.length || !next.length ? undefined : next });
@@ -1481,20 +1910,34 @@ function EditVarPop({
             </label>
           ))}
         </div>
-        <div className="mvs-row mvs-var-code">
-          <span className="mvs-row-label">Code syntax</span>
-          <input
-            className="mvs-field mvs-field--wide"
-            defaultValue={v.code ?? ''}
-            placeholder={cssName(v)}
-            spellCheck={false}
-            aria-label="Code syntax (Web)"
-            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-            onBlur={(e) => e.target.value.trim() !== (v.code ?? '') && onChange({ code: e.target.value.trim() || undefined })}
-          />
-        </div>
+        {!many &&
+          (
+            [
+              ['Web', 'code', cssName(v)],
+              ['Android', 'codeAndroid', ''],
+              ['iOS', 'codeIos', ''],
+            ] as const
+          ).map(([name, key, hint], i) => (
+            <div key={key} className={`mvs-row mvs-var-code${i ? ' is-next' : ''}`}>
+              <span className="mvs-row-label">{i ? name : 'Code syntax'}</span>
+              <input
+                className="mvs-field mvs-field--wide"
+                defaultValue={v[key] ?? ''}
+                placeholder={hint || name}
+                spellCheck={false}
+                aria-label={`Code syntax (${name})`}
+                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                onBlur={(e) => e.target.value.trim() !== (v[key] ?? '') && onChange({ [key]: e.target.value.trim() || undefined })}
+              />
+            </div>
+          ))}
         <label className="mvs-check">
-          <input type="checkbox" checked={!!v.hidden} onChange={() => onChange({ hidden: !v.hidden || undefined })} />
+          <input
+            type="checkbox"
+            checked={vs.every((x) => x.hidden)}
+            ref={(el) => void (el && (el.indeterminate = vs.some((x) => x.hidden) && !vs.every((x) => x.hidden)))}
+            onChange={() => onChange({ hidden: !vs.every((x) => x.hidden) || undefined })}
+          />
           <span>Hide from publishing</span>
         </label>
       </div>
@@ -1519,8 +1962,8 @@ export type VarTools = {
   /** Selection colours: one colour's shapes and paints, bound (or detached) together. */
   onBindTargets: (targets: { id: number; prop: Paint }[], id: string | null) => void;
   /** The picked effects' colour links (effect index → variable) and binding one. */
-  effectVars: Record<number, string>;
-  onBindEffect: (index: number, id: string | null) => void;
+  effectVars: Record<string, string>;
+  onBindEffect: (index: number, id: string | null, size?: FxNumber) => void;
   /** A new colour variable, used by the picked shapes (or `ids`: none of them); gives its id. */
   onCreate: (paint: Paint, collection: string | undefined, name: string, colour: string, ids?: number[]) => string;
   /** A new variable of any type from a field's own value; gives its id. */
@@ -1532,30 +1975,77 @@ export type VarTools = {
   /** A picked group or instance: its own modes (Figma lets frames, groups and instances pick a mode). */
   nodeModes: { id: number; modes: Record<string, string> } | null;
   onSetMode: (collection: string, mode: string | null, nodeId?: number) => void;
+  /** The open page's own modes, for every artboard on it that hasn't one of its own. */
+  pageModes: Record<string, string>;
+  onSetPageMode: (collection: string, mode: string | null) => void;
 };
+/** The file's variables, for the forms that open far from the panel (a style's own settings). */
+export const VarContext = createContext<VarTools | null>(null);
+/** A style's own field: it can follow a variable, shown in the collections' first modes. */
+export function StyleVarSlot({
+  scope,
+  bound,
+  onLink,
+  label,
+  value,
+  children,
+}: {
+  scope: Paint | VarScope;
+  bound?: string;
+  onLink: (id: string | null) => void;
+  label: string;
+  value?: string | number | boolean;
+  children: ReactNode;
+}) {
+  const tools = useContext(VarContext);
+  if (!tools) return children;
+  return (
+    <VarSlot tools={{ ...tools, modes: {} }} scope={scope} bound={bound ?? null} value={value} label={label} onBind={onLink} onDetach={() => onLink(null)}>
+      {children}
+    </VarSlot>
+  );
+}
 
 type SectionLike = (p: { title: string; action?: ReactNode; children?: ReactNode }) => ReactNode;
 type RowLike = (p: { label: string; children: ReactNode }) => ReactNode;
 
-/** A mode dropdown per collection with more than one mode: Auto follows what's above (the artboard, a group). */
-function ModeRows({ tools, modes, nodeId, Row }: { tools: VarTools; modes: Record<string, string>; nodeId?: number; Row: RowLike }) {
-  const multi = tools.model.collections.filter((c) => c.modes.length > 1);
+/** The collections a layer can pick a mode of: more than one of their own, or with the ones that extend them. */
+const modal = (model: Variables) =>
+  model.collections.filter((c) => !c.parent).map((c) => ({ c, sets: allModes(model, c) })).filter(({ sets }) => sets.reduce((n, x) => n + x.modes.length, 0) > 1); // prettier-ignore
+
+/** A mode dropdown per collection with more than one mode: Auto follows what's above (the page, the artboard, a group). */
+function ModeRows({
+  tools,
+  modes,
+  auto,
+  onSet,
+  Row,
+}: {
+  tools: VarTools;
+  modes: Record<string, string>;
+  auto: (collection: string, first: string) => string;
+  onSet: (collection: string, mode: string | null) => void;
+  Row: RowLike;
+}) {
   return (
     <>
-      {multi.map((c) => {
+      {modal(tools.model).map(({ c, sets }) => {
         const cur = modes[c.id];
-        const name = c.modes.find((m) => m.id === cur)?.name;
-        const auto = nodeId === undefined ? `Auto (${c.modes[0].name})` : 'Auto (from parent)';
+        const flat = sets.flatMap((x) =>
+          x.modes.map((m) => ({ id: m.id, name: x.c === c ? m.name : x.modes.length > 1 ? `${x.c.name} / ${m.name}` : x.c.name })),
+        );
+        const name = flat.find((m) => m.id === cur)?.name;
+        const none = auto(c.id, flat[0].name);
         return (
           <Row key={c.id} label={c.name}>
             <Pick
               wide
               label={`${c.name} mode`}
-              value={name ?? auto}
+              value={name ?? none}
               items={[
-                { label: auto, checked: !name, onSelect: () => tools.onSetMode(c.id, null, nodeId) },
+                { label: none, checked: !name, onSelect: () => onSet(c.id, null) },
                 { kind: 'separator' },
-                ...c.modes.map((m) => ({ label: m.name, checked: m.id === cur, onSelect: () => tools.onSetMode(c.id, m.id, nodeId) })),
+                ...flat.map((m) => ({ label: m.name, checked: m.id === cur, onSelect: () => onSet(c.id, m.id) })),
               ]}
             />
           </Row>
@@ -1565,10 +2055,25 @@ function ModeRows({ tools, modes, nodeId, Row }: { tools: VarTools; modes: Recor
   );
 }
 
-/** With nothing picked: the file's variables (open the table) and this artboard's modes, like Figma's right panel. */
-export function VariablesSection({ tools, Section, Row }: { tools: VarTools; Section: SectionLike; Row: RowLike }) {
-  const multi = tools.model.collections.some((c) => c.modes.length > 1);
+/** With nothing picked: the file's variables (open the table) and the page's and artboard's modes, like Figma's right panel. */
+export function VariablesSection({
+  tools,
+  page,
+  Section,
+  Row,
+}: {
+  tools: VarTools;
+  /** The page itself, no artboard. */ page?: boolean;
+  Section: SectionLike;
+  Row: RowLike;
+}) {
+  const multi = modal(tools.model).length > 0;
   const count = localVariables(tools.model).vars.length;
+  const pageMode = (c: string, first: string) => {
+    const set = tools.pageModes[c];
+    const at = set && modal(tools.model).find((x) => x.c.id === c)?.sets.flatMap((x) => x.modes).find((m) => m.id === set); // prettier-ignore
+    return at ? `Auto (${at.name})` : `Auto (${first})`;
+  };
   return (
     <>
       <Section title="Local variables" action={<IconBtn label="Open variables" d={VAR_ICON} onClick={tools.onOpen} />}>
@@ -1576,21 +2081,27 @@ export function VariablesSection({ tools, Section, Row }: { tools: VarTools; Sec
           {count ? `Open variables (${count})` : 'Open variables'}
         </button>
       </Section>
-      {multi && (
+      {multi && !page && (
         <Section title="Variable modes">
-          <ModeRows tools={tools} modes={tools.modes} Row={Row} />
+          <ModeRows tools={tools} modes={tools.modes} auto={pageMode} onSet={(c, m) => tools.onSetMode(c, m)} Row={Row} />
+        </Section>
+      )}
+      {multi && (
+        <Section title="Page variable modes">
+          <ModeRows tools={tools} modes={tools.pageModes} auto={(_c, first) => `Default (${first})`} onSet={tools.onSetPageMode} Row={Row} />
         </Section>
       )}
     </>
   );
 }
 
-/** A picked group or instance: its own variable modes, like Figma's layer mode (Auto follows the artboard). */
+/** A picked layer, group or instance: its own variable modes, like Figma's layer mode (Auto follows what it's in). */
 export function LayerModesSection({ tools, Section, Row }: { tools: VarTools; Section: SectionLike; Row: RowLike }) {
-  if (!tools.nodeModes || !tools.model.collections.some((c) => c.modes.length > 1)) return null;
+  const at = tools.nodeModes;
+  if (!at || !modal(tools.model).length) return null;
   return (
     <Section title="Variable modes">
-      <ModeRows tools={tools} modes={tools.nodeModes.modes} nodeId={tools.nodeModes.id} Row={Row} />
+      <ModeRows tools={tools} modes={at.modes} auto={() => 'Auto (from parent)'} onSet={(c, m) => tools.onSetMode(c, m, at.id)} Row={Row} />
     </Section>
   );
 }
@@ -1638,7 +2149,7 @@ export function VarPickButton({
     setAt(null);
     setMaking(false);
   };
-  const type: VarType = scope === 'visible' ? 'boolean' : typeof value === 'string' ? 'string' : 'number';
+  const type: VarType = scope === 'visible' || typeof value === 'boolean' ? 'boolean' : typeof value === 'string' ? 'string' : 'number';
   return (
     <>
       <span ref={btn} className={`mvs-var-pick${at ? ' is-open' : ''}`}>
@@ -1790,10 +2301,25 @@ export function VarSlot({
   if (v)
     return (
       <span className="mvs-var-slot is-bound">
-        <span className="mvs-var-value-pill is-bound">
+        {/* Click for another variable; Delete takes this one off, like Figma's. */}
+        <button
+          type="button"
+          className="mvs-var-value-pill is-bound"
+          title={v.name}
+          onClick={() => openerRef.current?.()}
+          onKeyDown={(e) => {
+            if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+            e.preventDefault();
+            e.stopPropagation();
+            onDetach();
+          }}
+        >
           <VarMark model={tools.model} v={v} modes={tools.modes} />
           <span className="mvs-var-slot-name">{leafOf(v.name)}</span>
           {typeOf(v) === 'number' && <em>{fmtNum(resolveNumber(tools.model, v.id, tools.modes))}</em>}
+        </button>
+        <span className="mvs-var-swap" aria-hidden="true">
+          <VarPickButton tools={tools} scope={scope} current={v.id} onPick={onBind} label={label} openerRef={openerRef} />
         </span>
         <IconBtn label="Detach variable" d={DETACH} onClick={onDetach} />
       </span>
@@ -1806,6 +2332,12 @@ export function VarSlot({
         if (e.key !== '=' || !(e.target instanceof HTMLInputElement)) return;
         e.preventDefault();
         e.stopPropagation();
+        openerRef.current?.();
+      }}
+      // ⇧-click does too.
+      onPointerDownCapture={(e) => {
+        if (!e.shiftKey || e.button !== 0 || !(e.target instanceof HTMLInputElement)) return;
+        e.preventDefault();
         openerRef.current?.();
       }}
     >

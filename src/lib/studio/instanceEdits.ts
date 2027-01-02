@@ -13,7 +13,7 @@ import {
   symbolOf,
   type Masters,
 } from './symbols';
-import { SLOT_ATTR, SLOT_OWN, SWAPS_ATTR } from './variantNotes';
+import { SLOT_ATTR, SLOT_OWN, SWAPS_ATTR, SLOT_RULES } from './variantNotes';
 import { freeName } from './variants';
 
 /** What can be put back on an instance one by one, like Figma's Reset menu. */
@@ -107,7 +107,16 @@ export function resetChanges(source: string, ids: number[], kind: ResetKind | nu
 
 /* ------------------------------------------------------------- slots */
 
-export type Slot = { id: number; name: string; own: boolean; empty: boolean; prefer: string[] };
+/** A slot's settings, like Figma's. */
+export type SlotRules = { min?: number; max?: number; only?: boolean; note?: string };
+export type Slot = { id: number; name: string; own: boolean; empty: boolean; prefer: string[]; rules: SlotRules; count: number };
+export function readRules(v: string | undefined): SlotRules {
+  const at = new Map((v ?? '').split(';').map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)] as const));
+  const n = (k: string) => (at.has(k) && Number(at.get(k)) > 0 ? { [k]: Number(at.get(k)) } : {});
+  return { ...n('min'), ...n('max'), ...(at.get('only') ? { only: true } : {}), ...(at.get('note') ? { note: decodeURIComponent(at.get('note')!) } : {}) };
+}
+export const writeRules = (r: SlotRules): string | null =>
+  [r.min && `min=${r.min}`, r.max && `max=${r.max}`, r.only && 'only=1', r.note && `note=${encodeURIComponent(r.note)}`].filter(Boolean).join(';') || null;
 
 /** The slots of a main or an instance (not of the components inside it). */
 export function slotsOf(doc: SvgDoc, g: SvgNode): Slot[] {
@@ -122,6 +131,8 @@ export function slotsOf(doc: SvgDoc, g: SvgNode): Slot[] {
         own: attr(n, SLOT_OWN) !== undefined,
         empty: !shapesWithin(doc, n).length,
         prefer: (attr(n, 'data-mvs-prefer') ?? '').split(',').filter(Boolean),
+        rules: readRules(attr(n, SLOT_RULES)),
+        count: n.children.filter((c) => !['defs', 'title', 'desc'].includes(doc.nodes[c].tag)).length,
       },
     ];
   });

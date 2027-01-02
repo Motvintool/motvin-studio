@@ -2,7 +2,7 @@ import { selectionBounds, shapesWithin } from './edit';
 import type { ColourStyle, EffectStyle, TextStyle } from './styles';
 import { attr, parseSvg } from './svgDoc';
 import { mastersOf, type Masters } from './symbols';
-import { resolveValue, type Variables, type VarValue } from './variables';
+import { resolveValue, rootCollection, type Variables, type VarValue } from './variables';
 import { setsOf } from './variants';
 
 /**
@@ -57,7 +57,7 @@ export function localVariables(model: Variables): Variables {
   if (!model.collections.some((c) => c.lib)) return model;
   const collections = localOnly(model.collections);
   const own = new Set(collections.map((c) => c.id));
-  return { collections, vars: model.vars.filter((v) => own.has(v.collection)) };
+  return { ...model, collections, vars: model.vars.filter((v) => own.has(v.collection)) };
 }
 
 const asValue = (v: string | number | boolean | null): VarValue | null =>
@@ -98,13 +98,14 @@ export function makeLibrary(ref: LibRef, from: { styles: FileStyles; variables: 
     at: Date.now(),
     styles: { colour: localOnly(from.styles.colour), text: localOnly(from.styles.text), effect: localOnly(from.styles.effect) },
     variables: {
-      collections: own.collections.filter((c) => used.has(c.id)),
+      collections: own.collections.filter((c) => used.has(c.id) || (c.parent && used.has(rootCollection(own, c.id)?.id ?? ''))),
       vars: vars.map((v) => ({
         ...v,
         values: Object.fromEntries(
           Object.entries(v.values).map(([mode, value]) => {
-            if (!('alias' in value) || out.has(value.alias)) return [mode, value];
-            const plain = resolveValue(from.variables, value.alias);
+            const lost = ('alias' in value && !out.has(value.alias)) || ('fade' in value && !!value.fade && !out.has(value.fade));
+            if (!lost) return [mode, value];
+            const plain = resolveValue(from.variables, v.id, { [v.collection]: mode });
             // (A text's plain value is a string, not a colour.)
             return [mode, v.type === 'string' ? { string: String(plain ?? '') } : (asValue(plain) ?? value)];
           }),
@@ -208,7 +209,11 @@ export function joinVariables(model: Variables, libs: Library[]): Variables {
   if (collections.length === own.collections.length) return own;
   const from = new Map(collections.filter((c) => c.lib).map((c) => [c.id, c.lib!.id]));
   const taken = new Set(own.vars.map((v) => v.id));
-  return { collections, vars: [...own.vars, ...libs.flatMap((l) => l.variables.vars.filter((v) => from.get(v.collection) === l.id && !taken.has(v.id)))] };
+  return {
+    ...own,
+    collections,
+    vars: [...own.vars, ...libs.flatMap((l) => l.variables.vars.filter((v) => from.get(v.collection) === l.id && !taken.has(v.id)))],
+  };
 }
 
 /** The libraries' components, for instances to draw from. */
@@ -218,3 +223,41 @@ export function libraryMasters(libs: Library[], into: Masters = new Map()): Mast
       if (!into.has(c.key)) into.set(c.key, { inner: c.inner, name: c.name, defs: c.defs && new Map(c.defs), look: c.look, desc: c.desc });
   return into;
 }
+
+/* ---- Swap library, like Figma's: the same things by name, from another library */
+
+/** What in `to` stands for each thing in `from` (the same kind and name): old id → new id. */
+export function swapMap(from: Library, to: Library): Map<string, string> {
+  const out = new Map<string, string>();
+  const pair = <T>(a: T[], b: T[], id: (x: T) => string, name: (x: T) => string) => {
+    for (const x of a) {
+      const y = b.find((z) => name(z).toLowerCase() === name(x).toLowerCase());
+      if (y) out.set(id(x), id(y));
+    }
+  };
+  pair(from.components, to.components, (c) => c.key, (c) => c.name); // prettier-ignore
+  for (const k of ['colour', 'text', 'effect'] as const) pair<{ id: string; name: string }>(from.styles[k], to.styles[k], (s) => s.id, (s) => s.name); // prettier-ignore
+  const label = (l: Library) => (v: Variables['vars'][number]) =>
+    `${l.variables.collections.find((c) => c.id === v.collection)?.name}/${v.name}:${v.type ?? 'color'}`;
+  for (const v of from.variables.vars) {
+    const y = to.variables.vars.find((z) => label(to)(z).toLowerCase() === label(from)(v).toLowerCase());
+    if (y) out.set(v.id, y.id);
+  }
+  for (const c of from.variables.collections) {
+    const y = to.variables.collections.find((z) => z.name.toLowerCase() === c.name.toLowerCase());
+    if (!y) continue;
+    out.set(c.id, y.id);
+    pair(c.modes, y.modes, (m) => m.id, (m) => m.name); // prettier-ignore
+  }
+  return out;
+}
+/** A drawing (or anything kept as text) with those ids in place of the old ones. */
+export const swapIds = (text: string, map: Map<string, string>): string =>
+  map.size
+    ? text.replace(new RegExp(`(?<![\\w-])(?:${[...map.keys()].map((k) => k.replace(/[^\w-]/g, '\\$&')).join('|')})(?![\\w-])`, 'g'), (id) => map.get(id)!)
+    : text;
+/** Whether a text still uses something of this library that the map has no stand-in for. */
+export const stillUses = (text: string, lib: Library, map: Map<string, string>): boolean =>
+  [...lib.components.map((c) => c.key), ...Object.values(lib.styles).flatMap((l) => l.map((s) => s.id)), ...lib.variables.vars.map((v) => v.id)].some(
+    (id) => !map.has(id) && text.includes(id),
+  );

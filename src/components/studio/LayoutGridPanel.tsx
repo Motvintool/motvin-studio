@@ -41,6 +41,8 @@ import { DETACH, IconBtn, VAR_ICON } from './VariablesUI';
 
 /** Layout guide styles (Figma's): sets of grids kept with the file, and the one this artboard uses. */
 export type GridStyleTools = {
+  /** Listed for the page, with no artboard picked: nothing to give them to. */
+  page?: boolean;
   list: GridStyle[];
   linked: GridStyle | null;
   /** The artboard has grids to make one of. */

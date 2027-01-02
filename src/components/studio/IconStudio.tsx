@@ -2,7 +2,7 @@
 
 import { perFrame } from '@/lib/studio/frameMemo';
 import { constructionCircle } from '@/lib/studio/construct';
-import { GRID_STYLE_ATTR, LAYOUT_ATTR, layoutValue, parseLayout, scaleLayout, withLayout, type LayoutGrid } from '@/lib/studio/layoutGrid';
+import { defaultLayout, GRID_STYLE_ATTR, LAYOUT_ATTR, layoutValue, parseLayout, scaleLayout, withLayout, type LayoutGrid } from '@/lib/studio/layoutGrid';
 import { THEME_OPTIONS, iconInk, useStudioTheme } from '@/lib/studio/theme';
 import { useRouter } from 'next/navigation';
 import { useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -84,7 +84,11 @@ import {
   bindEffect,
   bindProp,
   bindVariable,
-  fxLinks,
+  fxLinksAll,
+  placeFxLinks,
+  FX_VAR_ATTR,
+  pageModesOf,
+  setPageMode,
   layersUsing,
   modesAt,
   ownModes,
@@ -105,10 +109,14 @@ import {
   removeVariables,
   VAR_ATTR,
 } from '@/lib/studio/variables';
-import { VariablesManager, type VarTools } from './VariablesUI';
+import { bindVariant, followVariants, propVars } from '@/lib/studio/variantVars';
+import { adoptVariables, copyVariables, type VarClip } from '@/lib/studio/variableTables';
+import { VarContext, VariablesManager, type VarTools } from './VariablesUI';
 import { distortShapes, knifeCut, makeCompound, pathfinder, type Pathfinder } from '@/lib/studio/pathfx';
 import {
   applyColourStyle,
+  followsVars,
+  settleStyles,
   colourStyleOf,
   detachColourStyle,
   newStyleId,
@@ -125,6 +133,7 @@ import {
   restyleEffects,
   styleEffectsOf,
   EFFECT_STYLE_ATTR,
+  STYLE_EFFECT_KINDS,
   type EffectStyle,
   type ColourStyle,
   type TextStyle,
@@ -210,6 +219,9 @@ import {
   type FileStyles,
   type Library,
   type OwnBrush,
+  stillUses,
+  swapIds,
+  swapMap,
 } from '@/lib/studio/libraries';
 import { lineOf, type BlurLine } from '@/lib/studio/backdrop';
 import { followEdit, sameIn, type Match } from '@/lib/studio/matching';
@@ -385,7 +397,7 @@ import { LayersPanel, layerNames, type LeftTab } from './LayersPanel';
 import { BatchRename } from './BatchRename';
 import { FindText } from './FindText';
 import { describe, drawnOf, newComponentKey, pushToMain, SYMBOL_ATTR } from '@/lib/studio/symbols';
-import { EXPOSE_ATTR, LINK_ATTR, ORDER_ATTR, PREFER_ATTR, SET_ATTR, SET_LOOK } from '@/lib/studio/variantNotes';
+import { EXPOSE_ATTR, LINK_ATTR, ORDER_ATTR, PREFER_ATTR, SET_ATTR, SET_LOOK, SLOT_RULES } from '@/lib/studio/variantNotes';
 import {
   addToSlot,
   canSlot,
@@ -398,6 +410,7 @@ import {
   RESET_LABEL,
   resetSlot,
   slotsOf,
+  writeRules,
 } from '@/lib/studio/instanceEdits';
 import { ComponentPicker, ComponentsList, thumbOf } from './ComponentPicker';
 import { setLayerHover } from './layerHover';
@@ -673,7 +686,7 @@ function restyler(kind: 'colour' | 'effect', old: AnyStyle, style: AnyStyle): (s
       ? restylePicture(src, now)
       : now.gradient && was.gradient
         ? restyleGradient(src, now)
-        : now.gradient || was.gradient || !now.fills !== !was.fills
+        : now.gradient || was.gradient || !now.fills !== !was.fills || followsVars(was) || followsVars(now)
           ? relinkColour(src, now)
           : restyleColour(src, now, was.color, was.fills);
   return (src) => restyleLetters(redraw(src), now);
@@ -692,7 +705,7 @@ async function textRestyler(style: TextStyle, frames: { source: string }[]): Pro
     let out = src;
     for (const id of textsWithStyle(parseSvg(src), style.id).reverse()) {
       const t = textOf(parseSvg(out).nodes[id]);
-      if (t && textFontNow(restyled(t))) out = setText(out, id, font, restyled(t));
+      if (t && textFontNow(restyled(t))) out = setAttrsOn(setText(out, id, font, restyled(t)), [id], typeLinks(style));
     }
     return out;
   };
@@ -816,6 +829,14 @@ const TYPE_LINKS = Object.keys(TEXT_PROPS)
   .filter((k) => k !== 'text-content')
   .map((k) => `data-mvs-${k}-var`);
 
+/** Where the variables of the layers last copied wait. */
+const LAYER_VARS = 'mvs-layer-vars';
+/** The links a text style's own variables give a text (none of the others: the style takes their place). */
+const typeLinks = (style: TextStyle): Record<string, string | null> => ({
+  ...Object.fromEntries(TYPE_LINKS.map((k) => [k, null])),
+  ...Object.fromEntries(Object.entries(style.vars ?? {}).map(([k, id]) => [`data-mvs-${k}-var`, id])),
+});
+
 /** The canvas's own colour as shown, when the page has none. */
 /** The colour Auto shows as on the canvas now. */
 const shownInk = () => {
@@ -938,7 +959,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   );
   const stylesRef = useRef(styles);
   // Colour variables (Figma's): kept with the file, and part of undo like any edit.
-  const [variables, setVariablesState] = useState<Variables>(() => joinVariables(file.variables ?? emptyVariables(), file.libraries ?? []));
+  const [variables, setVariablesState] = useState<Variables>(() => ({
+    ...joinVariables(file.variables ?? emptyVariables(), file.libraries ?? []),
+    page: file.pageId ?? file.pages?.[0]?.id ?? 'page-1',
+  }));
   const varsRef = useRef(variables);
   const [varsOpen, setVarsOpen] = useState(false);
   const [libsOpen, setLibsOpen] = useState(false);
@@ -1520,6 +1544,11 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     },
     [externalMasters],
   );
+  /** Every artboard in the file, to find the variants of a set. */
+  const pageSources = useCallback(
+    () => [...framesRef.current, ...pagesRef.current.flatMap((p) => (p.id === pageRef.current ? [] : p.frames))].map((f) => f.source),
+    [],
+  );
   const commit = useCallback(
     (raw: string, key: string | null = null) => {
       // Typing in the code view is left as typed (names appearing under the caret would get in the way).
@@ -1543,6 +1572,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
               ),
               otherFreeNames(),
             );
+      if (key !== 'type') next = followVariants(next, varsRef.current, pageSources(), externalMasters());
       next = keepPictures(leaveEmpty(next));
       if (next === sourceRef.current) return;
       if (alsoFrom.current) framesRef.current = alsoFrom.current.frames;
@@ -1556,7 +1586,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       // Cropping: what the next drag starts from.
       if (cropRef.current) cropRef.current = cropBase(next, cropRef.current.id, cropRef.current.layer);
     },
-    [pushPast, snapshot, externalMasters, syncOtherInstances, followAlso, leaveEmpty, otherFreeNames, keepPictures],
+    [pushPast, snapshot, externalMasters, syncOtherInstances, followAlso, leaveEmpty, otherFreeNames, keepPictures, pageSources],
   );
 
   const fixBoxesRef = useRef<(() => void) | null>(null);
@@ -1659,8 +1689,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const back = parseSvg(sourceRef.current);
     if ((snap.selection?.ids ?? []).some((id) => SHAPE_ONLY_TAGS.has(back.nodes[id]?.tag ?? ''))) setVector(null);
     if (snap.variables && snap.variables !== varsRef.current) {
-      varsRef.current = snap.variables;
-      setVariablesState(snap.variables);
+      const back = { ...snap.variables, page: snap.pageId ?? pageRef.current };
+      varsRef.current = back;
+      setVariablesState(back);
     }
     if (snap.styles && snap.styles !== stylesRef.current) {
       stylesRef.current = snap.styles;
@@ -2421,6 +2452,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     if (open !== undefined) {
       pageRef.current = open;
       setPageIdState(open);
+      // (A page can have variable modes of its own.)
+      varsRef.current = { ...varsRef.current, page: open };
+      setVariablesState(varsRef.current);
     }
   }, []);
   /** A page's artboards, or the empty canvas for a new page. */
@@ -2457,9 +2491,13 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const name = nameInKey(keyNowRef.current);
       const before = saveKey(name, syncedFrames(), pagesRef.current, pageRef.current);
       // What changed on other pages while this one was shut reaches it now: variables, and its instances' mains.
+      const vars = { ...varsRef.current, page: id };
       const masters: Masters = new Map([...externalMasters(), ...all.flatMap((p) => p.frames.flatMap((f) => [...mastersIn(f)]))]);
       const next = pageFrames(target).map((f) => {
-        const source = refreshVariables(refreshSymbols(f.source, masters), varsRef.current);
+        let source = refreshVariables(refreshSymbols(f.source, masters), vars);
+        // (Its effects follow too.)
+        if (source !== f.source && source.includes(FX_VAR_ATTR)) source = refreshLive(source);
+        source = followVariants(source, vars, pageSources(), masters);
         return source === f.source ? f : { ...f, source };
       });
       setPages(
@@ -4229,10 +4267,21 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const setStyles = useCallback(
     (kind: StyleKind, list: AnyStyle[], redraw?: ((source: string) => string) | null, key: string | null = null) => {
       record(key);
-      const next = joinStyles({ ...stylesRef.current, [kind]: list } as FileStyles, libsRef.current);
+      const next = settleStyles(joinStyles({ ...stylesRef.current, [kind]: list } as FileStyles, libsRef.current), varsRef.current);
       stylesRef.current = next;
       setStylesState(next);
-      if (redraw) rewriteAll(redraw, null, true);
+      // (A style can follow variables: its layers show them in their own modes.)
+      if (redraw)
+        rewriteAll(
+          (src) => {
+            const out = redraw(src);
+            if (out === src || !out.includes('-var="')) return out;
+            const drawn = refreshVariables(out, varsRef.current);
+            return drawn.includes(FX_VAR_ATTR) ? refreshLive(drawn) : drawn;
+          },
+          null,
+          true,
+        );
     },
     [record, rewriteAll],
   );
@@ -4293,6 +4342,20 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     onDelete: (id) => keepGridStyles(gridStyles.filter((s) => s.id !== id)),
   };
 
+  /** With nothing picked: a new one starts as an even grid, like Figma's. */
+  const pageGrids: GridStyleTools = {
+    ...gridStyleTools,
+    page: true,
+    linked: null,
+    canCreate: true,
+    onCreate: () => {
+      let n = 1;
+      while (gridStyles.some((s) => s.name === `Grid style ${n}`)) n++;
+      const w = viewBoxOf(doc)[2];
+      keepGridStyles([...gridStyles, { id: `grid${Date.now().toString(36)}`, name: `Grid style ${n}`, value: layoutValue([defaultLayout('grid', w)]), w }]);
+    },
+  };
+
   const styleTools = useMemo<StyleTools>(() => {
     const ids = sel.ids;
     // Nothing picked: the artboard's own Fill, every stroke in it, and the effects on everything together.
@@ -4318,7 +4381,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       // (A new fill for a whole text is for every letter, also the ones in other colours.)
       if (kind === 'colour') return applyColourStyle(paint === 'fill' ? oneColour(source, ids) : source, ids, style as ColourStyle, paint);
       // A text style takes the place of the type settings' variables, like Figma's (the words keep theirs).
-      const link = { [TEXT_STYLE_ATTR]: style.id, ...Object.fromEntries(TYPE_LINKS.map((k) => [k, null])) };
+      const link = { [TEXT_STYLE_ATTR]: style.id, ...typeLinks(style as TextStyle) };
       let out = source;
       // Back to front, so earlier layers' places stay right as later ones change.
       for (const id of textsIn(parseSvg(out)).reverse()) {
@@ -4346,24 +4409,39 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         const look = n && board && paint === 'fill' ? (boardFills.length === 1 ? asFill(boardFills[0].fill) : undefined) : n;
         if (kind === 'text') {
           const t = texts.length ? textOf(doc.nodes[texts[0]]) : null;
-          return { ...base, ...textStyleOf(t ?? { ...DEFAULT_TEXT, text: '', size: 16 }) };
+          // (What the text follows, the style does.)
+          const vars = texts.length
+            ? Object.fromEntries(
+                TYPE_LINKS.flatMap((k) => (attr(doc.nodes[texts[0]], k) ? [[k.slice('data-mvs-'.length, -'-var'.length), attr(doc.nodes[texts[0]], k)!]] : [])),
+              )
+            : {};
+          return { ...base, ...textStyleOf(t ?? { ...DEFAULT_TEXT, text: '', size: 16 }), ...(Object.keys(vars).length ? { vars } : {}) };
         }
         if (kind === 'effect') {
           const effects = styleEffectsOf(doc, art);
+          const owner = liveGroupOf(doc, art);
+          const was = owner ? parseLive(attr(owner, LIVE_ATTR)).map((e, i) => (STYLE_EFFECT_KINDS.has(e.kind) ? i : -1)).filter((i) => i >= 0) : []; // prettier-ignore
+          const links = placeFxLinks(fxLinksAll(owner ?? undefined), (i) => (was.includes(i) ? was.indexOf(i) : null));
+          if (Object.keys(links).length) return { ...base, effects, links };
           return { ...base, effects: effects.length ? effects : [{ kind: 'soft', dx: 0, dy: 4, r: 2, color: '#000000', opacity: 0.25 }] };
         }
         const pic = look && paint === 'fill' ? imageFillOf(doc, look) : null;
         if (pic) return { ...base, color: '#d9d9d9', picture: stylePictureOf(pic) };
         const grad = look ? gradientOf(doc, look, paint) : null;
-        if (grad) return { ...base, color: grad.stops[0].color, gradient: { ...grad, stops: grad.stops.map((st) => ({ ...st, var: undefined })) } };
+        if (grad) return { ...base, color: grad.stops[0].color, gradient: grad };
         // Several fills make a style with all of them, like Figma's.
         const fills = n && paint === 'fill' ? styleFillsOf(doc, n) : null;
         if (fills && fills.every((l) => l.fill !== 'currentColor')) {
-          const plain = fills.length === 1 && fills[0].opacity >= 1 && !fills[0].hidden;
-          return { ...base, color: topFill(fills), ...(plain ? {} : { fills }) };
+          const plain = fills.length === 1 && (fills[0].var || fills[0].opacity >= 1) && !fills[0].hidden;
+          return { ...base, color: topFill(fills), ...(plain ? { var: fills[0].var } : { fills }) };
         }
         const own = n ? inherited(doc, n, paint) : undefined;
-        return { ...base, color: own && /^#[0-9a-f]{3,8}$/i.test(own) ? own.toLowerCase() : n && own !== 'none' ? '#000000' : '#d9d9d9' };
+        const follows = n && paint === 'stroke' ? attr(n, VAR_ATTR.stroke) : undefined;
+        return {
+          ...base,
+          ...(follows ? { var: follows } : {}),
+          color: own && /^#[0-9a-f]{3,8}$/i.test(own) ? own.toLowerCase() : n && own !== 'none' ? '#000000' : '#d9d9d9',
+        };
       },
       onCreate: (kind, style, use) => {
         void fontOf(kind, style)
@@ -4459,17 +4537,35 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     (asked: Variables, key: string | null = null) => {
       if (asked === varsRef.current) return;
       // (What a library brought changes only through the library.)
-      const next = joinVariables(asked, libsRef.current);
+      const next = { ...joinVariables(asked, libsRef.current), page: pageRef.current };
       record(key);
       varsRef.current = next;
       setVariablesState(next);
+      // Styles that follow a variable show its new value, and so do letters in one.
+      const was = stylesRef.current;
+      const styled = settleStyles(was, next);
+      if (styled !== was) {
+        stylesRef.current = styled;
+        setStylesState(styled);
+      }
+      const moved = styled.colour.filter((s, i) => s !== was.colour[i]);
       const list = syncedFrames();
-      const all = list.map((f) => refreshVariables(f.source, next));
+      const all = list.map((f) =>
+        refreshVariables(
+          moved.reduce((src, s) => restyleLetters(src, s), f.source),
+          next,
+        ),
+      );
       const masters: Masters = libraryMasters(libsRef.current, new Map(all.flatMap((src) => [...mastersOf(src)])));
       // Effects redraw from their new colours; instances from their mains, then in their own modes.
       const frames2 = list.map((f, i) => ({
         ...f,
-        source: all[i] === f.source ? f.source : refreshVariables(refreshSymbols(refreshLive(all[i]), masters), next),
+        source: followVariants(
+          all[i] === f.source ? f.source : refreshVariables(refreshSymbols(refreshLive(all[i]), masters), next),
+          next,
+          pageSources(),
+          masters,
+        ),
       }));
       if (frames2.some((f, i) => f.source !== list[i].source)) {
         framesRef.current = frames2;
@@ -4481,14 +4577,16 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         }
       }
     },
-    [record, syncedFrames],
+    [record, syncedFrames, pageSources],
   );
   // Saved with the file whenever they change (an undo too).
   const savedVars = useRef(variables);
   useEffect(() => {
-    if (variables === savedVars.current) return;
+    const was = savedVars.current;
     savedVars.current = variables;
-    void updateFile(file.owner, file.id, { variables: localVariables(variables) }, { touch: false });
+    // (Another page opened is no change.)
+    if (variables.collections === was.collections && variables.vars === was.vars && variables.pageModes === was.pageModes) return;
+    void updateFile(file.owner, file.id, { variables: { ...localVariables(variables), page: undefined } }, { touch: false });
   }, [variables, file]);
   const savedMore = useRef({ brushes, libs });
   useEffect(() => {
@@ -4515,17 +4613,26 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   );
   /** The libraries this file uses from now on (added, removed or updated): linked layers take their new looks, one undo step. */
   const applyLibraries = useCallback(
-    async (next: Library[]) => {
+    async (next: Library[], swap?: Map<string, string>) => {
       if (!(await bring())) return;
-      const now = joinStyles(stylesRef.current, next);
+      const over = <T,>(x: T): T => (swap?.size ? (JSON.parse(swapIds(JSON.stringify(x), swap)) as T) : x);
+      const mine = swap ? over(localVariables(varsRef.current)) : varsRef.current;
+      const nextVars = { ...joinVariables(mine, next), page: pageRef.current };
+      const now = settleStyles(joinStyles(swap ? { colour: over(localOnly(stylesRef.current.colour)), text: over(localOnly(stylesRef.current.text)), effect: over(localOnly(stylesRef.current.effect)) } : stylesRef.current, next), nextVars); // prettier-ignore
       const redraws: ((src: string) => string)[] = [];
       const everywhere = [...syncedFrames(), ...pagesRef.current.flatMap((p) => p.frames)];
       try {
         for (const kind of ['colour', 'text', 'effect'] as const)
           for (const s of now[kind] as AnyStyle[]) {
-            const old = s.lib && (stylesRef.current[kind] as AnyStyle[]).find((x) => x.id === s.id);
+            // (Swapped: the one it stands for.)
+            const from = swap && [...swap].find(([, to]) => to === s.id)?.[0];
+            const old = s.lib && (stylesRef.current[kind] as AnyStyle[]).find((x) => x.id === (from ?? s.id));
             if (!old || JSON.stringify(old) === JSON.stringify(s)) continue;
-            redraws.push(kind === 'text' ? await textRestyler(s as TextStyle, everywhere) : restyler(kind, old, s));
+            redraws.push(
+              kind === 'text'
+                ? await textRestyler(s as TextStyle, swap ? everywhere.map((f) => ({ source: swapIds(f.source, swap) })) : everywhere)
+                : restyler(kind, old, s),
+            );
           }
       } catch (e) {
         return flash(fontProblem(e));
@@ -4535,7 +4642,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       setLibs(next);
       stylesRef.current = now;
       setStylesState(now);
-      const vars = joinVariables(varsRef.current, next);
+      const vars = nextVars;
       varsRef.current = vars;
       setVariablesState(vars);
       const made = joinBrushes(brushesRef.current, next);
@@ -4546,7 +4653,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           refreshVariables(
             refreshLive(
               refreshVariables(
-                redraws.reduce((s, f) => f(s), src),
+                redraws.reduce((s, f) => f(s), swap ? swapIds(src, swap) : src),
                 vars,
               ),
             ),
@@ -4557,6 +4664,25 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       );
     },
     [record, rewriteAll, syncedFrames, flash, bring],
+  );
+  /** Figma's Swap library: what this file uses of one is taken, by name, from another. What has no match stays as it is. */
+  const swapLibrary = useCallback(
+    async (from: string, to: Library) => {
+      const old = libsRef.current.find((l) => l.id === from);
+      if (!old || !(await bring())) return;
+      const map = swapMap(old, to);
+      const text = JSON.stringify([
+        [...syncedFrames(), ...pagesRef.current.flatMap((p) => p.frames)].map((f) => f.source),
+        localVariables(varsRef.current),
+        localOnly(stylesRef.current.colour),
+        localOnly(stylesRef.current.text),
+        localOnly(stylesRef.current.effect),
+      ]);
+      const left = stillUses(text, old, map);
+      await applyLibraries([...libsRef.current.filter((l) => l.id !== to.id && (left || l.id !== from)), to], map);
+      flash(left ? `Swapped to “${to.name}”. What it doesn’t have still comes from “${old.name}”` : `Swapped to “${to.name}”`);
+    },
+    [applyLibraries, syncedFrames, flash, bring],
   );
   const { fresh: freshLibs } = useLibraryNews(file.owner, libs);
   /** Libraries: what this file would publish is on every page of it. */
@@ -4663,12 +4789,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       },
       effectVars: (() => {
         const owner = liveGroupOf(doc, art(doc));
-        return owner ? fxLinks(owner) : {};
+        return owner ? fxLinksAll(owner) : {};
       })(),
-      onBindEffect: (index, id) => {
+      onBindEffect: (index, id, size) => {
         const now = parseSvg(sourceRef.current);
         const owner = liveGroupOf(now, art(now));
-        if (owner) commit(bindEffect(sourceRef.current, owner.id, index, id, varsRef.current));
+        if (owner) commit(bindEffect(sourceRef.current, owner.id, index, id, varsRef.current, size));
       },
       nodeModes: (() => {
         // A picked group (its shapes picked whole) or instance, like Figma's layer modes.
@@ -4683,6 +4809,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             }
           }
         }
+        // One layer on its own too, when it follows a variable.
+        const one = ids.length === 1 ? doc.nodes[ids[0]] : undefined;
+        if (!n && one && one.attrs.some((a) => a.name === 'data-mvs-modes' || /^data-mvs-.+-var$/.test(a.name))) n = one;
         return n ? { id: n.id, modes: ownModes(n) } : null;
       })(),
       text: ids.length > 0 && ids.every((id) => doc.nodes[id]?.tag === 'text'),
@@ -4701,6 +4830,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       onDelete: (id) => setVariables(removeVariables(varsRef.current, [id])),
       onSetMode: (collection, mode, nodeId) =>
         commit(nodeId === undefined ? setArtboardMode(sourceRef.current, collection, mode) : setNodeMode(sourceRef.current, nodeId, collection, mode)),
+      pageModes: pageModesOf(variables),
+      onSetPageMode: (collection, mode) => setVariables(setPageMode(varsRef.current, pageRef.current, collection, mode)),
     };
   }, [doc, sel, source, variables, commit, setVariables, flash]);
 
@@ -6744,9 +6875,31 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         .catch((e) => flash(fontProblem(e)));
     };
   });
+  /** Layers copied in another file: the variables they follow are found here by name, or come along, like Figma's. */
+  const withTheirVariables = useCallback(
+    (text: string): string => {
+      const here = new Set(varsRef.current.vars.map((v) => v.id));
+      const away = [...variableUses([text]).keys()].filter((id) => !here.has(id));
+      if (!away.length) return text;
+      let clips: VarClip[] = [];
+      try {
+        clips = (JSON.parse(localStorage.getItem(LAYER_VARS) ?? '[]') as VarClip[]).map((c) => ({ ...c, vars: c.vars.filter((v) => away.includes(v.id)) })).filter((c) => c.vars.length); // prettier-ignore
+      } catch {
+        /* nothing came along */
+      }
+      if (!clips.length) return text;
+      const got = adoptVariables(varsRef.current, clips);
+      if (got.made) {
+        setVariables(got.model);
+        flash(got.made === 1 ? 'Its variable came along' : `${got.made} variables came along`);
+      }
+      return swapIds(text, got.ids);
+    },
+    [setVariables, flash],
+  );
   const pasteText = useCallback(
     (raw: string) => {
-      const text = raw.trim();
+      const text = withTheirVariables(raw.trim());
       const mine = clip.current && clip.current.text.trim() === text ? clip.current : null;
       if (mine?.frames) return placeCopies(mine.frames);
       if (!isPastableSvg(text)) {
@@ -6838,6 +6991,15 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const text = copySelection();
       if (!text || !e.clipboardData) return;
       e.preventDefault();
+      // The variables they follow wait beside them, for another file.
+      try {
+        const uses = new Set(variableUses([text]).keys());
+        const model = varsRef.current;
+        const clips = model.collections.flatMap((c) => copyVariables(model, model.vars.filter((v) => v.collection === c.id && uses.has(v.id)).map((v) => v.id)) ?? []); // prettier-ignore
+        localStorage.setItem(LAYER_VARS, JSON.stringify(clips));
+      } catch {
+        /* (storage full: pasted plain elsewhere) */
+      }
       e.clipboardData.setData('text/html', layersToHtml(text));
       if (clip.current?.words) e.clipboardData.setData('text/plain', clip.current.words);
       if (e.type === 'cut') cutSelection();
@@ -9257,6 +9419,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 used={libs}
                 fresh={freshLibs}
                 onUse={(list) => void applyLibraries(list)}
+                onSwap={(from, to) => void swapLibrary(from, to)}
                 onUpdate={updateLibraries}
                 onDone={flash}
                 onClose={() => setLibsOpen(false)}
@@ -9776,192 +9939,205 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 zoomSlot={zoomSlot}
               />
 
-              <EditPanel
-                onFit={fitFrame}
-                gridStyles={gridStyleTools}
-                onGridPicked={() => setShowLayout(true)}
-                kind={kind}
-                onLayoutToAll={
-                  frames.filter((f) => !f.free).length > 1 || pages.some((p) => p.id !== pageId && p.frames.some((f) => !f.free)) ? layoutToAll : undefined
-                }
-                doc={doc}
-                selection={sel}
-                apply={(fn, key) => commit(fn(sourceRef.current), key ?? null)}
-                onCopy={copy}
-                onDuplicate={duplicate}
-                onDelete={remove}
-                onConvert={toPath}
-                onReleaseMask={maskSelection}
-                editing={vectorOn}
-                logo={logoTools}
-                picture={pictureTools}
-                images={imageTools}
-                sourceView={sourceView}
-                codeView={codeView}
-                assetsView={assetsView}
-                layerExport={layerExport}
-                scaleBy={scaleOn ? scaleSelection : null}
-                styles={styleTools}
-                brushes={brushTools}
-                variables={varTools}
-                component={
-                  selComp
-                    ? {
-                        kind: isInstance ? 'instance' : 'main',
-                        name: compSet?.name ?? nameOf(selComp) ?? 'Component',
-                        mainMissing,
-                        description: fileComponents.find((c) => c.key === compKey)?.desc ?? '',
-                        onDescribe: (text) => compKey && editSets((src) => describe(src, compSet?.variants.map((v) => v.key) ?? [compKey], text)),
-                        components: componentChoices
-                          .filter((c) => isInstance || !loops.has(c.key))
-                          .map((c) => ({
-                            key: c.key,
-                            name: c.name,
-                            desc: c.desc,
-                            where: c.frameName,
-                            has: c.set ? fileComponents.filter((x) => x.set === c.set).map((x) => x.key) : [c.key],
-                            current: c.key === compKey || (!!c.set && c.set === compSet?.key),
+              <VarContext.Provider value={varTools}>
+                <EditPanel
+                  onFit={fitFrame}
+                  gridStyles={gridStyleTools}
+                  onGridPicked={() => setShowLayout(true)}
+                  kind={kind}
+                  onLayoutToAll={
+                    frames.filter((f) => !f.free).length > 1 || pages.some((p) => p.id !== pageId && p.frames.some((f) => !f.free)) ? layoutToAll : undefined
+                  }
+                  doc={doc}
+                  selection={sel}
+                  apply={(fn, key) => commit(fn(sourceRef.current), key ?? null)}
+                  onCopy={copy}
+                  onDuplicate={duplicate}
+                  onDelete={remove}
+                  onConvert={toPath}
+                  onReleaseMask={maskSelection}
+                  editing={vectorOn}
+                  logo={logoTools}
+                  picture={pictureTools}
+                  images={imageTools}
+                  sourceView={sourceView}
+                  codeView={codeView}
+                  assetsView={assetsView}
+                  layerExport={layerExport}
+                  scaleBy={scaleOn ? scaleSelection : null}
+                  styles={styleTools}
+                  brushes={brushTools}
+                  variables={varTools}
+                  component={
+                    selComp
+                      ? {
+                          kind: isInstance ? 'instance' : 'main',
+                          name: compSet?.name ?? nameOf(selComp) ?? 'Component',
+                          mainMissing,
+                          description: fileComponents.find((c) => c.key === compKey)?.desc ?? '',
+                          onDescribe: (text) => compKey && editSets((src) => describe(src, compSet?.variants.map((v) => v.key) ?? [compKey], text)),
+                          components: componentChoices
+                            .filter((c) => isInstance || !loops.has(c.key))
+                            .map((c) => ({
+                              key: c.key,
+                              name: c.name,
+                              desc: c.desc,
+                              where: c.frameName,
+                              has: c.set ? fileComponents.filter((x) => x.set === c.set).map((x) => x.key) : [c.key],
+                              current: c.key === compKey || (!!c.set && c.set === compSet?.key),
+                            })),
+                          set: compSet && compKey ? { ...compSet, current: compKey, clash: clashes(compSet) } : null,
+                          props: inOrder(layerProps(doc, selComp), fileComponents.find((c) => c.key === compKey)?.order),
+                          canBe: propKindsFor(doc, sel.ids),
+                          link: fileComponents.find((c) => c.key === compKey)?.link ?? '',
+                          onLink: (v) =>
+                            compKey && editSets((src) => noteMain(src, compSet?.variants.map((x) => x.key) ?? [compKey], LINK_ATTR, escapeAttr(v) || null)),
+                          onOrderProps: (keys) =>
+                            compKey && editSets((src) => noteMain(src, compSet?.variants.map((x) => x.key) ?? [compKey], ORDER_ATTR, keys.join(';'))),
+                          onHover: (ids) =>
+                            setLayerHover(
+                              ids
+                                ? {
+                                    frame: activeId,
+                                    ids: ids.flatMap((id) => (doc.nodes[id]?.tag === 'g' ? shapesWithin(doc, doc.nodes[id]) : [id])),
+                                    open: true,
+                                  }
+                                : null,
+                            ),
+                          onPrefer: (at, keys) => commit(setAttrsOn(sourceRef.current, at, { [PREFER_ATTR]: keys.join(',') || null })),
+                          onSwapDefault: (at, key) => {
+                            const m = externalMasters().get(key) ?? mastersOf(sourceRef.current).get(key);
+                            if (m) commit(swapInstance(sourceRef.current, shapesWithin(doc, doc.nodes[at]), key, m.name, externalMasters()));
+                          },
+                          exposed: isInstance ? [] : exposable(doc, selComp).filter((n) => compSets?.size || layerProps(doc, doc.nodes[n.id]).length),
+                          onExpose: (id, on) => commit(setAttrsOn(sourceRef.current, [id], { [EXPOSE_ATTR]: on ? null : 'off' })),
+                          slots: slotsOf(doc, selComp),
+                          canSlot: canBeSlot,
+                          onMakeSlot: convertToSlot,
+                          onRenameSlot: (from, to) => compKey && editSets((src) => renameSlot(src, compSet?.variants.map((x) => x.key) ?? [compKey], from, to)),
+                          onSlotRules: (at, rules) => commit(setAttrsOn(sourceRef.current, [at], { [SLOT_RULES]: writeRules(rules) })),
+                          followed: (at, prop) => boundVariable(doc, at, prop),
+                          onFollow: (at, prop, id) => commit(bindProp(sourceRef.current, at, prop, id, varsRef.current)),
+                          variantVar: (prop) => propVars(selComp)[prop] ?? null,
+                          onVariantVar: (prop, id) => commit(bindVariant(sourceRef.current, selComp.id, prop, id)),
+                          onSlotAdd: (slot, key) => {
+                            const m = externalMasters().get(key) ?? mastersOf(sourceRef.current).get(key);
+                            if (m)
+                              applyResult(
+                                addToSlot(
+                                  sourceRef.current,
+                                  selComp.id,
+                                  slot,
+                                  `<g data-mvs-instance="${key}" data-name="${escapeAttr(m.name)}"><g data-mvs-made="symbol"></g></g>`,
+                                  externalMasters(),
+                                ),
+                              );
+                          },
+                          onSlotReset: (slot) => slotEdit(resetSlot(sourceRef.current, selComp.id, slot, externalMasters())),
+                          onSlotEmpty: (slot) => slotEdit(emptySlot(sourceRef.current, selComp.id, slot, externalMasters())),
+                          resets: resetItems,
+                          onResetOne: resetOne,
+                          onReturn: !isInstance && cameFrom?.key === compKey ? returnToInstance : undefined,
+                          onAddVariant: addVariantSel,
+                          onCombine: canCombine ? combineSel : undefined,
+                          onRename: (v) =>
+                            compSet
+                              ? editSets((src) => renameSet(src, compSet.key, v))
+                              : compKey && !isInstance
+                                ? renameComponent('main', compKey, v)
+                                : commit(setAttrsOn(sourceRef.current, [selComp.id], { 'data-name': v })),
+                          onValue: (prop, v) => {
+                            if (!compSet || !compKey) return;
+                            if (!isInstance) return editSets((src) => setVariantValue(src, compSet.key, compKey, prop, v));
+                            const to = variantFor(compSet, compKey, prop, v);
+                            // (Picked by hand, it follows its variable no more.)
+                            if (propVars(selComp)[prop]) {
+                              commit(bindVariant(sourceRef.current, selComp.id, prop, null));
+                              joinStep.current = true;
+                            }
+                            if (to && to !== compKey) swapInstanceSel(to);
+                            joinStep.current = false;
+                          },
+                          onMakeProp: (k) => commit(makeProp(sourceRef.current, sel.ids, k)),
+                          onRenameLayerProp: (k, from, to) => compKey && editSets((src) => renameProp(src, compKey, compSet?.key ?? null, k, from, to)),
+                          onShow: (at, on) => commit(setShown(sourceRef.current, at, on)),
+                          nested: nestedOf(doc, selComp).map((n) => ({
+                            ...n,
+                            set: [...(compSets?.values() ?? [])].find((s) => s.variants.some((v) => v.key === n.key)) ?? null,
                           })),
-                        set: compSet && compKey ? { ...compSet, current: compKey, clash: clashes(compSet) } : null,
-                        props: inOrder(layerProps(doc, selComp), fileComponents.find((c) => c.key === compKey)?.order),
-                        canBe: propKindsFor(doc, sel.ids),
-                        link: fileComponents.find((c) => c.key === compKey)?.link ?? '',
-                        onLink: (v) =>
-                          compKey && editSets((src) => noteMain(src, compSet?.variants.map((x) => x.key) ?? [compKey], LINK_ATTR, escapeAttr(v) || null)),
-                        onOrderProps: (keys) =>
-                          compKey && editSets((src) => noteMain(src, compSet?.variants.map((x) => x.key) ?? [compKey], ORDER_ATTR, keys.join(';'))),
-                        onHover: (ids) =>
-                          setLayerHover(
-                            ids
-                              ? {
-                                  frame: activeId,
-                                  ids: ids.flatMap((id) => (doc.nodes[id]?.tag === 'g' ? shapesWithin(doc, doc.nodes[id]) : [id])),
-                                  open: true,
-                                }
-                              : null,
-                          ),
-                        onPrefer: (at, keys) => commit(setAttrsOn(sourceRef.current, at, { [PREFER_ATTR]: keys.join(',') || null })),
-                        onSwapDefault: (at, key) => {
-                          const m = externalMasters().get(key) ?? mastersOf(sourceRef.current).get(key);
-                          if (m) commit(swapInstance(sourceRef.current, shapesWithin(doc, doc.nodes[at]), key, m.name, externalMasters()));
-                        },
-                        exposed: isInstance ? [] : exposable(doc, selComp).filter((n) => compSets?.size || layerProps(doc, doc.nodes[n.id]).length),
-                        onExpose: (id, on) => commit(setAttrsOn(sourceRef.current, [id], { [EXPOSE_ATTR]: on ? null : 'off' })),
-                        slots: slotsOf(doc, selComp),
-                        canSlot: canBeSlot,
-                        onMakeSlot: convertToSlot,
-                        onRenameSlot: (from, to) => compKey && editSets((src) => renameSlot(src, compSet?.variants.map((x) => x.key) ?? [compKey], from, to)),
-                        onSlotAdd: (slot, key) => {
-                          const m = externalMasters().get(key) ?? mastersOf(sourceRef.current).get(key);
-                          if (m)
-                            applyResult(
-                              addToSlot(
-                                sourceRef.current,
-                                selComp.id,
-                                slot,
-                                `<g data-mvs-instance="${key}" data-name="${escapeAttr(m.name)}"><g data-mvs-made="symbol"></g></g>`,
-                                externalMasters(),
-                              ),
-                            );
-                        },
-                        onSlotReset: (slot) => slotEdit(resetSlot(sourceRef.current, selComp.id, slot, externalMasters())),
-                        onSlotEmpty: (slot) => slotEdit(emptySlot(sourceRef.current, selComp.id, slot, externalMasters())),
-                        resets: resetItems,
-                        onResetOne: resetOne,
-                        onReturn: !isInstance && cameFrom?.key === compKey ? returnToInstance : undefined,
-                        onAddVariant: addVariantSel,
-                        onCombine: canCombine ? combineSel : undefined,
-                        onRename: (v) =>
-                          compSet
-                            ? editSets((src) => renameSet(src, compSet.key, v))
-                            : compKey && !isInstance
-                              ? renameComponent('main', compKey, v)
-                              : commit(setAttrsOn(sourceRef.current, [selComp.id], { 'data-name': v })),
-                        onValue: (prop, v) => {
-                          if (!compSet || !compKey) return;
-                          if (!isInstance) return editSets((src) => setVariantValue(src, compSet.key, compKey, prop, v));
-                          const to = variantFor(compSet, compKey, prop, v);
-                          if (to) swapInstanceSel(to);
-                        },
-                        onMakeProp: (k) => commit(makeProp(sourceRef.current, sel.ids, k)),
-                        onRenameLayerProp: (k, from, to) => compKey && editSets((src) => renameProp(src, compKey, compSet?.key ?? null, k, from, to)),
-                        onShow: (at, on) => commit(setShown(sourceRef.current, at, on)),
-                        nested: nestedOf(doc, selComp).map((n) => ({
-                          ...n,
-                          set: [...(compSets?.values() ?? [])].find((s) => s.variants.some((v) => v.key === n.key)) ?? null,
-                        })),
-                        onNestedValue: (n, prop, v) => {
-                          const to = n.set && variantFor(n.set, n.key, prop, v);
-                          if (to) commit(setSwap(sourceRef.current, sel.ids, n.index, to));
-                        },
-                        onWords: (id, text) => restyleText(id, { text }),
-                        onSwapInside: (prop, key) => commit(setSwap(sourceRef.current, sel.ids, prop, key)),
-                        onGoToMain: goToMain,
-                        onReset: resetInstanceSel,
-                        onSwap: swapInstanceSel,
-                        onDetach: detachInstance,
-                        onCreateInstance: createInstance,
-                        onRestore: restoreMainSel,
-                      }
-                    : null
-                }
-                quick={quick}
-                setTitle={selComp && !many ? compSet?.name : undefined}
-                setPanel={setPanel}
-                posFrom={variantSpot}
-                posTurn={variantTurn}
-                alsoPicked={matched ? [...matched.values()].reduce((n, ids) => n + ids.length, 0) : 0}
-                variants={(() => {
-                  const base = variantBase(name);
-                  const set = allFrames.filter((f) => variantBase(f.name) === base && (f.name.includes(' / ') || f.id === activeId));
-                  return {
-                    base,
-                    items: set.map((f) => ({ id: f.id, size: Math.round(iconSize(f.source).w), active: f.id === activeId })).sort((a, b) => a.size - b.size),
-                    onAdd: addVariant,
-                    onOpen: activateFrame,
-                  };
-                })()}
-                artboards={
-                  tool === 'artboard' ? (
-                    <ArtboardPresets kind={kind} onPick={(p) => addArtboard(null, { w: p.w, h: p.h, name: p.name })} />
-                  ) : pictureOn && reference && kind === 'logo' ? (
-                    <PictureSection tools={pictureTools!} />
-                  ) : emptyBoard || canvasOnly || (tool === 'select' && !picked.length && !sel.ids.length && !sel.point && !sel.frame) ? (
-                    <CanvasPanel bg={pageBg} onBg={setPageBg} styles={styleTools} variables={varTools} />
-                  ) : undefined
-                }
-                mode={mode}
-                place={
-                  !picked.length
-                    ? {
-                        x: activeFrame.x,
-                        y: activeFrame.y,
-                        onPlace: (x: number, y: number) => layoutIcons([{ id: activeFrame.id, x: Math.round(x), y: Math.round(y) }]),
-                      }
-                    : null
-                }
-                icons={
-                  pickedBoxes.length > 1
-                    ? {
-                        count: pickedBoxes.length,
-                        layers: loosePicked,
-                        quick: loosePicked ? quick : null,
-                        box: framesBounds(pickedBoxes)!,
-                        onAlign: (how) => layoutIcons(alignFrames(pickedBoxes, how)),
-                        onDistribute: (axis) => layoutIcons(distributeFrames(pickedBoxes, axis)),
-                        onTidy: () => layoutIcons(tidyFrames(pickedBoxes)),
-                        onPlace: (x, y) => layoutIcons(placeFrames(pickedBoxes, x, y)),
-                        size: {
-                          w: pickedBoxes[0].w,
-                          h: pickedBoxes[0].h,
-                          mixedW: pickedBoxes.some((b) => b.w !== pickedBoxes[0].w),
-                          mixedH: pickedBoxes.some((b) => b.h !== pickedBoxes[0].h),
-                        },
-                        onResize: (w, h) => resizeFrames(picked, w, h),
-                      }
-                    : null
-                }
-              />
+                          onNestedValue: (n, prop, v) => {
+                            const to = n.set && variantFor(n.set, n.key, prop, v);
+                            if (to) commit(setSwap(sourceRef.current, sel.ids, n.index, to));
+                          },
+                          onWords: (id, text) => restyleText(id, { text }),
+                          onSwapInside: (prop, key) => commit(setSwap(sourceRef.current, sel.ids, prop, key)),
+                          onGoToMain: goToMain,
+                          onReset: resetInstanceSel,
+                          onSwap: swapInstanceSel,
+                          onDetach: detachInstance,
+                          onCreateInstance: createInstance,
+                          onRestore: restoreMainSel,
+                        }
+                      : null
+                  }
+                  quick={quick}
+                  setTitle={selComp && !many ? compSet?.name : undefined}
+                  setPanel={setPanel}
+                  posFrom={variantSpot}
+                  posTurn={variantTurn}
+                  alsoPicked={matched ? [...matched.values()].reduce((n, ids) => n + ids.length, 0) : 0}
+                  variants={(() => {
+                    const base = variantBase(name);
+                    const set = allFrames.filter((f) => variantBase(f.name) === base && (f.name.includes(' / ') || f.id === activeId));
+                    return {
+                      base,
+                      items: set.map((f) => ({ id: f.id, size: Math.round(iconSize(f.source).w), active: f.id === activeId })).sort((a, b) => a.size - b.size),
+                      onAdd: addVariant,
+                      onOpen: activateFrame,
+                    };
+                  })()}
+                  artboards={
+                    tool === 'artboard' ? (
+                      <ArtboardPresets kind={kind} onPick={(p) => addArtboard(null, { w: p.w, h: p.h, name: p.name })} />
+                    ) : pictureOn && reference && kind === 'logo' ? (
+                      <PictureSection tools={pictureTools!} />
+                    ) : emptyBoard || canvasOnly || (tool === 'select' && !picked.length && !sel.ids.length && !sel.point && !sel.frame) ? (
+                      <CanvasPanel bg={pageBg} onBg={setPageBg} styles={styleTools} variables={varTools} grids={pageGrids} />
+                    ) : undefined
+                  }
+                  mode={mode}
+                  place={
+                    !picked.length
+                      ? {
+                          x: activeFrame.x,
+                          y: activeFrame.y,
+                          onPlace: (x: number, y: number) => layoutIcons([{ id: activeFrame.id, x: Math.round(x), y: Math.round(y) }]),
+                        }
+                      : null
+                  }
+                  icons={
+                    pickedBoxes.length > 1
+                      ? {
+                          count: pickedBoxes.length,
+                          layers: loosePicked,
+                          quick: loosePicked ? quick : null,
+                          box: framesBounds(pickedBoxes)!,
+                          onAlign: (how) => layoutIcons(alignFrames(pickedBoxes, how)),
+                          onDistribute: (axis) => layoutIcons(distributeFrames(pickedBoxes, axis)),
+                          onTidy: () => layoutIcons(tidyFrames(pickedBoxes)),
+                          onPlace: (x, y) => layoutIcons(placeFrames(pickedBoxes, x, y)),
+                          size: {
+                            w: pickedBoxes[0].w,
+                            h: pickedBoxes[0].h,
+                            mixedW: pickedBoxes.some((b) => b.w !== pickedBoxes[0].w),
+                            mixedH: pickedBoxes.some((b) => b.h !== pickedBoxes[0].h),
+                          },
+                          onResize: (w, h) => resizeFrames(picked, w, h),
+                        }
+                      : null
+                  }
+                />
+              </VarContext.Provider>
             </div>
 
             <ContextMenu at={contextAt} items={contextItems} onClose={closeContext} onlyActive={hasSel} />
@@ -9975,6 +10151,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 uses={varUses}
                 onSelectUses={selectUses}
                 onCopy={copy}
+                onSay={flash}
               />
             )}
             <MissingFonts

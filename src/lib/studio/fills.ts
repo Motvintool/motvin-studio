@@ -68,8 +68,8 @@ export function fillLayers(doc: SvgDoc, node: SvgNode | undefined, prop: Paint =
 }
 
 type Box = [number, number, number, number];
-const layerMarkup = (l: { fill: string; opacity: number; blend?: string }, box: Box = [0, 0, 1, 1]) =>
-  `<rect${box[0] || box[1] ? ` x="${box[0]}" y="${box[1]}"` : ''} width="${box[2]}" height="${box[3]}" stroke="none" fill="${escapeAttr(l.fill)}"${l.opacity < 1 ? ` fill-opacity="${+l.opacity.toFixed(3)}"` : ''}${l.blend ? ` style="mix-blend-mode:${l.blend}"` : ''} />`;
+const layerMarkup = (l: { fill: string; opacity: number; blend?: string; var?: string }, box: Box = [0, 0, 1, 1]) =>
+  `<rect${box[0] || box[1] ? ` x="${box[0]}" y="${box[1]}"` : ''} width="${box[2]}" height="${box[3]}" stroke="none" fill="${escapeAttr(l.fill)}"${l.opacity < 1 ? ` fill-opacity="${+l.opacity.toFixed(3)}"` : ''}${l.blend ? ` style="mix-blend-mode:${l.blend}"` : ''}${l.var ? ` data-mvs-fill-var="${escapeAttr(l.var)}"` : ''} />`;
 
 /** Puts markup in a <defs> at the very end of the file (made if needed), so no shape's id moves. */
 function defsAtEnd(doc: SvgDoc, markup: string): TextEdit | null {
@@ -143,14 +143,14 @@ export function stackStroke(source: string, id: number): string {
  * Gives a shape exactly these fill layers, bottom first (a colour style with several fills, like Figma's): its own
  * stack is replaced, or one is made. A single layer becomes a plain fill.
  */
-export function setFillLayers(source: string, id: number, layers: { fill: string; opacity: number; hidden?: boolean }[]): string {
+export function setFillLayers(source: string, id: number, layers: { fill: string; opacity: number; hidden?: boolean; var?: string }[]): string {
   const doc = parseSvg(source);
   const node = doc.nodes[id];
   const isRoot = !!node && node === doc.root;
   if (!node || !(SHAPE_TAGS.has(node.tag) || isRoot) || !layers.length) return source;
   // The artboard's one plain colour is its note, see-through or not; anything else of it is a stack.
   if (isRoot && layers.length === 1 && flatColour(layers[0])) return applyEdits(source, [setAttrEdit(node, paintAttrOf(node), flatColour(layers[0])!)]);
-  const one = (l: { fill: string; opacity: number; hidden?: boolean }, box?: Box) => {
+  const one = (l: { fill: string; opacity: number; hidden?: boolean; var?: string }, box?: Box) => {
     const m = layerMarkup(l, box);
     return l.hidden ? m.replace(' />', ' opacity="0" />') : m;
   };
@@ -158,6 +158,7 @@ export function setFillLayers(source: string, id: number, layers: { fill: string
   if (layers.length === 1 && !p && !isRoot) {
     const [l] = layers;
     const edits: TextEdit[] = [setAttrEdit(node, 'fill', l.fill)];
+    if (l.var) edits.push(setAttrEdit(node, 'data-mvs-fill-var', l.var));
     if (l.hidden || l.opacity < 1) edits.push(setAttrEdit(node, 'fill-opacity', l.hidden ? '0' : String(+l.opacity.toFixed(3))));
     else {
       const e = removeAttrEdit(source, node, 'fill-opacity');

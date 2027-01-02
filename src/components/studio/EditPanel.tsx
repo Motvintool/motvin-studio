@@ -161,14 +161,14 @@ import {
   strokeStyleValue,
   type StrokeStyle,
 } from '@/lib/studio/strokeStyle';
-import { STYLE_EFFECT_KINDS, unlinkChangedPicture, type ColourStyle } from '@/lib/studio/styles';
+import { STYLE_EFFECT_KINDS, unlinkChangedPicture, type ColourStyle, settleStyles } from '@/lib/studio/styles';
 import { BLEND_MODES, blendOf, logoColors, setBlend as setBlendMode, type ArrowStyle, type BlendMode, type BrushMode, type Harmony, type PatternKind, setStrokeSide } from '@/lib/studio/paint';
 import { setFxOpen, setPaintOpen } from './paintEditing';
 import { ContextMenu, type MenuItem } from './MenuBar';
 import { pickRows } from './MenuBar';
 import { SortList } from './ComponentPicker';
 import { KIND_ICONS } from './kindIcons';
-import type { Slot } from '@/lib/studio/instanceEdits';
+import type { Slot, SlotRules } from '@/lib/studio/instanceEdits';
 import { turnPoint } from '@/lib/studio/setBox';
 import type { SetLook } from '@/lib/studio/variants';
 import { QuickActions, type QuickTools } from './QuickActions';
@@ -178,6 +178,7 @@ import {
   DETACH,
   IconBtn,
   LayerModesSection,
+  VarContext,
   VarChip,
   VariablesSection,
   VarLibrary,
@@ -190,6 +191,8 @@ import {
   joinColour,
   leafOf,
   NUMBER_SCOPE,
+  CORNER_PROPS,
+  type FxNumber,
   pickable,
   resolveVariable,
   selectionColours,
@@ -628,6 +631,23 @@ function EditTab({
         label={label}
         onBind={(id) => variables.onBindProp(prop, id, ids)}
         onDetach={() => variables.onBindProp(prop, null, ids)}
+      >
+        {field}
+      </VarSlot>
+    ) : (
+      field
+    );
+  /** One corner's radius following a number variable, like Figma's. */
+  const cornerSlot = (i: number, name: string, field: ReactNode) =>
+    variables ? (
+      <VarSlot
+        tools={variables}
+        scope="radius"
+        value={cornerVals[i]}
+        bound={boundVariable(doc, targets, CORNER_PROPS[i])}
+        label={`Apply variable to ${name.toLowerCase()} corner`}
+        onBind={(v) => variables.onBindProp(CORNER_PROPS[i], v, targets)}
+        onDetach={() => variables.onBindProp(CORNER_PROPS[i], null, targets)}
       >
         {field}
       </VarSlot>
@@ -1492,7 +1512,7 @@ function EditTab({
     return (
       <PaintLayer
         title={paint === 'fill' ? 'Fill' : 'Stroke'}
-        chip={styleSwatch(style)}
+        chip={styleSwatch(variables ? settleStyles({ colour: [style], text: [], effect: [] }, variables.model, variables.modes).colour[0] : style)}
         text={leafOf(style.name)}
         meta={paint === 'stroke' ? (mixedWidth ? 'Mixed' : `${round2(numOr(shared('stroke-width', '1'), 1))} px`) : undefined}
         hidden={off}
@@ -1861,21 +1881,25 @@ function EditTab({
                     ['Bottom right', 2],
                   ] as const
                 ).map(([name, i]) => (
-                  <label key={name} className="mvs-corner-field">
+                  <span key={name} className="mvs-corner-field">
                     <i className={`mvs-corner-icon mvs-corner-icon--${i}`} aria-hidden="true" />
-                    <NumberField
-                      value={cornerVals[i]}
-                      min={0}
-                      max={radiusMax}
-                      step={unit / 4}
-                      onChange={(v) => {
-                        const next = cornerVals.map((c, k) => (k === i ? Math.max(0, v) : c));
-                        const max = Math.max(...next);
-                        setFlat({ 'data-mvs-corners': next.map((c) => fmt(c, 2)).join(' '), rx: max > 0 ? fmt(max, 2) : null, ry: null }, `corner-${i}`);
-                      }}
-                    />
-                    <span className="mvs-visually-hidden">{name}</span>
-                  </label>
+                    {cornerSlot(
+                      i,
+                      name,
+                      <NumberField
+                        name={name}
+                        value={cornerVals[i]}
+                        min={0}
+                        max={radiusMax}
+                        step={unit / 4}
+                        onChange={(v) => {
+                          const next = cornerVals.map((c, k) => (k === i ? Math.max(0, v) : c));
+                          const max = Math.max(...next);
+                          setFlat({ 'data-mvs-corners': next.map((c) => fmt(c, 2)).join(' '), rx: max > 0 ? fmt(max, 2) : null, ry: null }, `corner-${i}`);
+                        }}
+                      />,
+                    )}
+                  </span>
                 ))}
               </div>
             )}
@@ -2664,7 +2688,9 @@ export function CanvasPanel({
   onBg,
   styles,
   variables,
+  grids,
 }: {
+  grids?: GridStyleTools;
   bg: string | undefined;
   onBg: (bg: string | null, key: string | null) => void;
   styles: StyleTools | null;
@@ -2681,8 +2707,8 @@ export function CanvasPanel({
           {bg && <AddRemove kind="remove" label="Reset background" onClick={() => onBg(null, null)} />}
         </Row>
       </Section>
-      {variables && <VariablesSection tools={variables} Section={Section} Row={Row} />}
-      {styles && <StylesSection tools={styles} />}
+      {variables && <VariablesSection page tools={variables} Section={Section} Row={Row} />}
+      {styles && <StylesSection tools={styles} grids={grids} />}
       {/* Like Figma's Export with nothing picked: the page's artboards and layers, from the Assets tab. */}
       {toAssets && (
         <Section title="Export">
@@ -3009,6 +3035,12 @@ export type ComponentTools = {
   canSlot: boolean;
   onMakeSlot: () => void;
   onRenameSlot: (from: string, to: string | null) => void;
+  onSlotRules: (at: number, rules: SlotRules) => void;
+  /** What a layer's property (or a variant property) follows, and making it follow a variable. */
+  followed: (at: number[], prop: string) => string | null;
+  onFollow: (at: number[], prop: string, id: string | null) => void;
+  variantVar: (prop: string) => string | null;
+  onVariantVar: (prop: string, id: string | null) => void;
   onSlotAdd: (slot: string, key: string) => void;
   onSlotReset: (slot: string) => void;
   onSlotEmpty: (slot: string) => void;
@@ -3456,17 +3488,28 @@ function MinusButton({ label, onClick }: { label: string; onClick: () => void })
 type NestedTools = Nested & { set: ComponentSet | null };
 
 /** An instance's variant properties: a list to pick from, or a switch for On / Off. */
-function VariantRows({ set, current, onValue }: { set: ComponentSet; current: string; onValue: (prop: string, value: string) => void }) {
+function VariantRows({
+  set,
+  current,
+  onValue,
+  slot = (_p, _b, field) => field,
+}: {
+  set: ComponentSet;
+  current: string;
+  onValue: (prop: string, value: string) => void;
+  /** Lets a property follow a variable. */
+  slot?: (prop: string, onOff: boolean, field: ReactNode) => ReactNode;
+}) {
   const own = set.variants.find((v) => v.key === current)?.values ?? {};
   return set.props.map((p) => {
     const [on, off] = ON_OFF.map((re) => p.values.find((v) => re.test(v)));
     return (
       <Row key={p.name} label={p.name}>
-        {p.values.length === 2 && on && off ? (
+        {slot(p.name, p.values.length === 2 && !!on && !!off, p.values.length === 2 && on && off ? (
           <Segmented value={own[p.name] ?? ''} options={[on, off]} labels={[on, off]} onChange={(v) => onValue(p.name, v)} />
         ) : (
           <PickMenu label={p.name} value={own[p.name] ?? ''} items={p.values.map((v) => ({ value: v, label: v }))} onPick={(v) => onValue(p.name, v)} />
-        )}
+        ))}
       </Row>
     );
   });
@@ -3520,13 +3563,22 @@ function SlotRow({ slot, tools }: { slot: Slot; tools: ComponentTools }) {
     const r = e.currentTarget.getBoundingClientRect();
     setMenu(menu ? null : { x: r.left, y: r.bottom + 4, more });
   };
+  const { rules, count } = slot;
+  const full = !!rules.max && slot.own && count >= rules.max;
   const adds = preferred(
-    tools.components.filter((c) => !c.current),
+    tools.components.filter((c) => !c.current && (!rules.only || !slot.prefer.length || c.has.some((k) => slot.prefer.includes(k)))),
     slot.prefer,
   ).map((it): MenuItem => ('sep' in it ? { kind: 'separator' } : { label: it.label, onSelect: () => tools.onSlotAdd(slot.name, it.value) }));
   return (
+    <>
     <Row label={slot.name}>
-      <button type="button" className="mvs-side-btn mvs-slot-add" aria-haspopup="menu" disabled={!adds.length} onClick={open(false)}>
+      <button
+        type="button"
+        className="mvs-side-btn mvs-slot-add"
+        aria-haspopup="menu"
+        title={full ? `This slot holds ${rules.max} at most` : rules.note}
+        disabled={!adds.length || full}
+        onClick={open(false)}>
         Add component
       </button>
       <button type="button" className="mvs-icon-btn" aria-label={`${slot.name} actions`} aria-haspopup="menu" onClick={open(true)}>
@@ -3547,6 +3599,13 @@ function SlotRow({ slot, tools }: { slot: Slot; tools: ComponentTools }) {
         onClose={() => setMenu(null)}
       />
     </Row>
+      {/* (A nudge, like Figma's: nothing is taken away.) */}
+      {((!!rules.min && count < rules.min) || (!!rules.max && count > rules.max)) && (
+        <p className="mvs-side-hint">
+          {rules.min && count < rules.min ? `Add at least ${rules.min} ${rules.min === 1 ? 'layer' : 'layers'}` : `Keep to ${rules.max} ${rules.max === 1 ? 'layer' : 'layers'} or fewer`}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -3554,15 +3613,29 @@ function SlotRow({ slot, tools }: { slot: Slot; tools: ComponentTools }) {
 function ComponentProps({ tools }: { tools: ComponentTools }) {
   const { set, props } = tools;
   const own = set?.variants.find((v) => v.key === set.current)?.values ?? {};
+  const variables = useContext(VarContext);
+  /** A property following a variable, like Figma's. */
+  const follow = (scope: 'content' | 'visible' | 'variant', bound: string | null, value: string | boolean, name: string, put: (id: string | null) => void, field: ReactNode) =>
+    variables ? (
+      <VarSlot tools={variables} scope={scope} bound={bound} value={value} label={`Apply variable to ${name}`} onBind={put} onDetach={() => put(null)}>
+        {field}
+      </VarSlot>
+    ) : (
+      field
+    );
+  const layerVar = (p: LayerProp, field: ReactNode) => {
+    const prop = p.kind === 'show' ? 'visible' : 'text-content';
+    return follow(p.kind === 'show' ? 'visible' : 'content', tools.followed(p.at, prop), p.kind === 'show' ? !!p.on : (p.text ?? ''), p.name, (id) => tools.onFollow(p.at, prop, id), field);
+  };
   if (tools.kind === 'instance') {
     const layerRows = (list: LayerProp[]) =>
       list.map((p) => (
         <div key={`${p.kind}:${p.name}`} onPointerEnter={() => tools.onHover(p.at)} onPointerLeave={() => tools.onHover(null)}>
           <Row label={p.name}>
             {p.kind === 'show' ? (
-              <Segmented value={p.on ? 'on' : 'off'} options={['on', 'off']} labels={['On', 'Off']} onChange={(v) => tools.onShow(p.at, v === 'on')} />
+              layerVar(p, <Segmented value={p.on ? 'on' : 'off'} options={['on', 'off']} labels={['On', 'Off']} onChange={(v) => tools.onShow(p.at, v === 'on')} />)
             ) : p.kind === 'text' ? (
-              <TypedField label={p.name} value={p.text ?? ''} onKeep={(v) => tools.onWords(p.at[0], v)} />
+              layerVar(p, <TypedField label={p.name} value={p.text ?? ''} onKeep={(v) => tools.onWords(p.at[0], v)} />)
             ) : (
               <PickMenu
                 label={p.name}
@@ -3579,7 +3652,14 @@ function ComponentProps({ tools }: { tools: ComponentTools }) {
       ));
     return (
       <>
-        {set && <VariantRows set={set} current={set.current} onValue={tools.onValue} />}
+        {set && (
+          <VariantRows
+            set={set}
+            current={set.current}
+            onValue={tools.onValue}
+            slot={(prop, onOff, field) => follow('variant', tools.variantVar(prop), onOff ? true : (own[prop] ?? ''), prop, (id) => tools.onVariantVar(prop, id), field)}
+          />
+        )}
         {layerRows(props)}
         {tools.slots.map((x) => (
           <div key={x.id} onPointerEnter={() => tools.onHover([x.id])} onPointerLeave={() => tools.onHover(null)}>
@@ -3662,6 +3742,17 @@ function ComponentProps({ tools }: { tools: ComponentTools }) {
           </div>
           <div className="mvs-prop-default">
             <PreferRow tools={tools} at={[x.id]} keys={x.prefer} />
+            {x.prefer.length > 0 && (
+              <label className="mvs-check">
+                <input type="checkbox" checked={!!x.rules.only} onChange={() => tools.onSlotRules(x.id, { ...x.rules, only: !x.rules.only })} />
+                <span>Only the preferred ones</span>
+              </label>
+            )}
+            <Row label="Layers">
+              <NumberField value={x.rules.min ?? 0} suffix="Min" name="Fewest layers" min={0} step={1} onChange={(v) => tools.onSlotRules(x.id, { ...x.rules, min: Math.round(v) || undefined })} />
+              <NumberField value={x.rules.max ?? 0} suffix="Max" name="Most layers" min={0} step={1} onChange={(v) => tools.onSlotRules(x.id, { ...x.rules, max: Math.round(v) || undefined })} />
+            </Row>
+            <DescriptionField value={x.rules.note ?? ''} onKeep={(v) => tools.onSlotRules(x.id, { ...x.rules, note: v || undefined })} />
           </div>
         </div>
       ))}
@@ -4838,11 +4929,13 @@ const fxName = (e: LiveEffect) => (e.kind === 'mirror' ? `Mirror ${e.axis === 'h
 function effectRows(
   effect: LiveEffect,
   onChange: (e: LiveEffect, how?: FieldChange) => void,
-  slot: (field: ReactNode) => ReactNode = (f) => f,
+  slot: (field: ReactNode, size?: FxNumber, value?: number) => ReactNode = (f) => f,
   size: [number, number] = [1, 1],
 ): ReactNode {
   const set = (next: Record<string, number | string | number[] | undefined>, how?: FieldChange) => onChange({ ...effect, ...next } as LiveEffect, how);
   const n = (v: number) => Number(v.toFixed(2));
+  const blur = (r: number) =>
+    slot(<NumberField value={n(r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />, 'blur', n(r * 2));
   const colour =
     'color' in effect ? (
       <Row label="Colour">{slot(<ColorField value={effect.color ?? '#000000'} auto={false} onChange={(v) => HEX.test(v) && set({ color: toHex6(v) })} />)}</Row>
@@ -4853,16 +4946,14 @@ function effectRows(
       return (
         <>
           <Row label="Position">
-            <NumberField value={n(effect.dx)} suffix="X" step={1} onChange={(v, how) => set({ dx: v }, how)} />
+            {slot(<NumberField value={n(effect.dx)} suffix="X" step={1} onChange={(v, how) => set({ dx: v }, how)} />, 'x', n(effect.dx))}
           </Row>
           <Row label="">
-            <NumberField value={n(effect.dy)} suffix="Y" step={1} onChange={(v, how) => set({ dy: v }, how)} />
+            {slot(<NumberField value={n(effect.dy)} suffix="Y" step={1} onChange={(v, how) => set({ dy: v }, how)} />, 'y', n(effect.dy))}
           </Row>
-          <Row label="Blur">
-            <NumberField value={n(effect.r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />
-          </Row>
+          <Row label="Blur">{blur(effect.r)}</Row>
           <Row label="Spread">
-            <NumberField value={n(effect.spread ?? 0)} step={1} onChange={(v, how) => set({ spread: v }, how)} />
+            {slot(<NumberField value={n(effect.spread ?? 0)} step={1} onChange={(v, how) => set({ spread: v }, how)} />, 'spread', n(effect.spread ?? 0))}
           </Row>
           {effect.kind === 'soft' && (
             <Row label="">
@@ -4931,9 +5022,7 @@ function effectRows(
     case 'glow':
       return (
         <>
-          <Row label="Blur">
-            <NumberField value={n(effect.r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />
-          </Row>
+          <Row label="Blur">{blur(effect.r)}</Row>
           {colour}
         </>
       );
@@ -4957,9 +5046,7 @@ function effectRows(
               }
             />
           </Row>
-          <Row label={grows ? 'Start' : 'Blur'}>
-            <NumberField value={n(effect.r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />
-          </Row>
+          <Row label={grows ? 'Start' : 'Blur'}>{blur(effect.r)}</Row>
           {grows && (
             <>
               <Row label="End">
@@ -5017,9 +5104,7 @@ function effectRows(
           {part('Refraction', 'refraction')}
           {part('Depth', 'depth')}
           {part('Dispersion', 'dispersion')}
-          <Row label="Frost">
-            <NumberField value={n(effect.r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />
-          </Row>
+          <Row label="Frost">{blur(effect.r)}</Row>
           <p className="mvs-side-hint">Lower the fill&apos;s opacity to see through it.</p>
         </>
       );
@@ -5475,7 +5560,8 @@ function PaintLayer({
 }) {
   const [tab, setTab] = useState<'custom' | 'libraries'>('custom');
   const [creating, setCreating] = useState<{ top: number; left?: number; right?: number } | null>(null);
-  const boundVar = vars?.bound ? vars.tools.model.vars.find((v) => v.id === vars.bound) : undefined;
+  // (A style that follows a variable shows as the style, like Figma's.)
+  const boundVar = vars?.bound && !linked ? vars.tools.model.vars.find((v) => v.id === vars.bound) : undefined;
   const [open, setOpen] = useState<{ top: number; left?: number; right?: number } | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
   const isOpen = open !== null;
@@ -5810,6 +5896,8 @@ function PaintLayer({
  * The effects on the picked art, like Figma's Effects: + adds a drop shadow (they stack), each row is a field with
  * an eye and a −, and clicking a row opens its settings (type dropdown and fields) floating beside the panel.
  */
+/** The variables' list, when a field opened it. */
+const VAR_LIST = '.mvs-var-pop[aria-label="Variables"]';
 export function AppliedEffects({
   tools,
   applied,
@@ -5850,10 +5938,10 @@ export function AppliedEffects({
       if (e.type === 'resize') return setOpen(null);
       if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return;
       // A variable list it opens floats outside it but belongs to it (and takes the Esc first).
-      if (e.type === 'keydown' && !styleOnly && document.querySelector('.mvs-var-pop')) return;
+      if (e.type === 'keydown' && document.querySelector(styleOnly ? VAR_LIST : '.mvs-var-pop')) return;
       // Esc in one of its fields puts the field back first; the next Esc closes the settings, like Figma.
       if (e.type === 'keydown' && (e.target as Element | null)?.tagName === 'INPUT' && (e.target as Element).closest('.mvs-fx-pop') && document.activeElement === e.target) return;
-      if (e.type === 'pointerdown' && (e.target as Element | null)?.closest?.(styleOnly ? '.mvs-menu-pop' : '.mvs-var-pop, .mvs-menu-pop, .mvs-grad-handles'))
+      if (e.type === 'pointerdown' && (e.target as Element | null)?.closest?.(styleOnly ? `.mvs-menu-pop, ${VAR_LIST}` : '.mvs-var-pop, .mvs-menu-pop, .mvs-grad-handles'))
         return;
       if (e.type === 'pointerdown' && ref.current?.contains(e.target as Node)) return;
       // Esc only closes the settings; the shapes stay picked.
@@ -5887,15 +5975,16 @@ export function AppliedEffects({
   };
   const picked = at >= 0 ? applied[at] : null;
   // An effect's colour can follow a colour variable, like Figma's effect colour.
-  const slot = (field: ReactNode) =>
+  const slot = (field: ReactNode, size?: FxNumber, value?: number) =>
     vars ? (
       <VarSlot
         tools={vars}
-        scope="effect"
-        bound={vars.effectVars[at] ?? null}
-        label="Apply variable to effect colour"
-        onBind={(id) => vars.onBindEffect(at, id)}
-        onDetach={() => vars.onBindEffect(at, null)}
+        scope={size ? 'effect-size' : 'effect'}
+        value={value}
+        bound={vars.effectVars[size ? `${at}.${size}` : at] ?? null}
+        label={size ? `Apply variable to effect ${size}` : 'Apply variable to effect colour'}
+        onBind={(id) => vars.onBindEffect(at, id, size)}
+        onDetach={() => vars.onBindEffect(at, null, size)}
       >
         {field}
       </VarSlot>
