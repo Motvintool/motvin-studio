@@ -60,7 +60,8 @@ import {
 import { paperNow } from '@/lib/studio/boolean';
 import { curvatureComb } from '@/lib/studio/construct';
 import { CORNERS_ATTR, shapeHandles, shapeToPathData, type ShapeHandle } from '@/lib/studio/shapes';
-import { componentKind, duplicateOrInstance, instanceOf, symbolOf } from '@/lib/studio/symbols';
+import { ownSlots } from '@/lib/studio/instanceEdits';
+import { componentKind, deleteOrHide, duplicateOrInstance, instanceOf, symbolOf } from '@/lib/studio/symbols';
 import { SET_ATTR } from '@/lib/studio/variantNotes';
 import {
   nameOf,
@@ -1634,7 +1635,10 @@ export function StudioCanvas({
 
   /** Swaps the moving shapes for a copy of them, leaving the originals where they were (⌥-drag). */
   const copyForDrag = (drag: Extract<Drag, { mode: 'move' }>) => {
-    const copy = duplicateOrInstance(drag.base, drag.ids);
+    // (In an instance, only what's in a slot can be copied.)
+    const from = ownSlots(drag.base, drag.ids);
+    if (deleteOrHide(parseSvg(from), drag.ids).hide.length) return;
+    const copy = duplicateOrInstance(from, drag.ids);
     if (!copy.select?.length) return;
     drag.plain = { base: drag.base, ids: drag.ids };
     drag.copiedFrom = drag.anchor;

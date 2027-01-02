@@ -146,7 +146,7 @@ import { forDesignApps } from '@/lib/studio/designSvg';
 import { asLetterColour, splitColour } from '@/lib/studio/letterColours';
 import { behind, OtherTiles, VideoFrame } from './FillCard';
 import { refreshPatterns, tileCopy } from '@/lib/studio/madeFill';
-import { onFontReady } from '@/lib/studio/fontNames';
+import { loadedFont, onFontReady } from '@/lib/studio/fontNames';
 import type { AnyStyle, StyleKind, StyleTools } from './StylesUI';
 import { pasteAsInstances, rekeyMains, resetInstance, restoreMain, swapInstance, mastersIn, mastersOf, type Masters } from '@/lib/studio/symbols';
 import {
@@ -311,6 +311,7 @@ import {
   fontProblem,
   loadFont,
   MissingFontError,
+  relayTexts,
   textFontNow,
   loadTextFonts,
   outlineText,
@@ -3594,7 +3595,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     // A variant's copy is another variant of its set, like Figma's.
     const main = [...wholeMains(sourceRef.current, sel.ids)];
     if (main.length === 1 && setPlaces(syncedFrames()).some((s) => s.mains.some((m) => m.key === main[0]))) return addVariantRef.current?.();
-    const result = duplicateOrInstance(sourceRef.current, sel.ids);
+    // Only what's in a slot can be added to inside an instance, like Figma's: the rest of its layers are its main's.
+    const from = ownSlots(sourceRef.current, sel.ids);
+    if (deleteOrHide(parseSvg(from), sel.ids, sel.layer).hide.length) return flash('An instance’s layers can’t be duplicated. Edit its main, or detach it.');
+    const result = duplicateOrInstance(from, sel.ids);
     // Figma's step and repeat: a copy that was moved, copied again, goes the same distance on.
     const now = parseSvg(sourceRef.current);
     const box = selectionBounds(now, sel.ids);
@@ -3604,7 +3608,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const made = result.select ?? [];
     setSelection({ ids: made, point: null });
     lastCopy.current = box ? { from: [box[0], box[1]], key: layerKey(parseSvg(sourceRef.current), made) } : null;
-  }, [sel, commit, addFrame, syncedFrames, pickSet, duplicateFrames]);
+  }, [sel, commit, addFrame, syncedFrames, pickSet, duplicateFrames, flash]);
   // An ⌥-drag made the copies: the next ⌘D repeats that distance.
   const onCopied = useCallback((from: Point) => {
     freshCopy.current = true;
@@ -4700,12 +4704,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     };
   }, [doc, sel, source, variables, commit, setVariables, flash]);
 
-  // A font a variable names has loaded: the texts that follow it are drawn in it (not an undo step).
+  // A font a variable or an instance's text needs has loaded: those texts are drawn in it (not an undo step).
   useEffect(
     () =>
       onFontReady(() => {
         const list = syncedFrames();
-        const next = list.map((f) => ({ ...f, source: refreshVariables(f.source, varsRef.current) }));
+        const next = list.map((f) => ({ ...f, source: refreshVariables(relayTexts(f.source, loadedFont), varsRef.current) }));
         if (next.every((f, i) => f.source === list[i].source)) return;
         framesRef.current = next;
         setFrames(next);

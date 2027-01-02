@@ -37,6 +37,7 @@ function pretendDb(read: string[] = []) {
 
 const ME = 'me';
 vi.mock('./text', () => ({
+  relayTexts: (source: string) => source,
   setFontOwner: () => {},
   addedFonts: async () => fonts.here,
   changeFonts: async (put: unknown[], drop: string[]) => void fonts.took.push([put, drop]),

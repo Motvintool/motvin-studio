@@ -31,3 +31,5 @@ export const ORDER_ATTR = 'data-mvs-prop-order';
 /** On a group in a main: a slot (its name), an area each instance can fill with its own layers. In an instance `own`: it did. */
 export const SLOT_ATTR = 'data-mvs-slot';
 export const SLOT_OWN = 'data-mvs-slot-own';
+/** On an instance's text whose letters are to be drawn again: where its main's text box is ("x y width height"). */
+export const RELAY_ATTR = 'data-mvs-relay';

@@ -1,8 +1,9 @@
 import { duplicateNodes, pickedLayers, rotateNodes, selectionBounds, shapesWithin, translateNodes, type EditResult } from './edit';
 import { fmt } from './pathData';
 import { shapeBounds } from './shapes';
-import { textLayerName } from './text';
-import { DESC_ATTR, LINK_ATTR, ORDER_ATTR, SET_ATTR, SET_NAME, SET_NOTES, SLOT_ATTR, SLOT_OWN, SWAPS_ATTR, TURN_ATTR } from './variantNotes';
+import { loadedFont } from './fontNames';
+import { relayTexts, textFrame, textLayerName } from './text';
+import { DESC_ATTR, LINK_ATTR, ORDER_ATTR, RELAY_ATTR, SET_ATTR, SET_NAME, SET_NOTES, SLOT_ATTR, SLOT_OWN, SWAPS_ATTR, TURN_ATTR } from './variantNotes';
 import {
   HOLDER_ATTR,
   topLayerOf,
@@ -604,7 +605,7 @@ export function fillSlots(inner: string, by: Map<string, string>, own?: boolean)
 
 /** On each drawn shape of an instance: a fingerprint of the main's values it was drawn from (attr:hash;…). */
 export const DRAWN_ATTR = 'data-mvs-m';
-const SKIP = new Set(['data-name', DRAWN_ATTR]);
+const SKIP = new Set(['data-name', DRAWN_ATTR, RELAY_ATTR]);
 
 const hash = (v: string) => {
   let h = 0x811c9dc5;
@@ -710,6 +711,10 @@ function drawInstance(mainInner: string, current: string | null): string {
       }
     }
     const live = was && notes.size && ownFx(was, fxOf(n), notes) ? attr(was, LIVE_ATTR) : attr(n, LIVE_ATTR);
+    // Text with something of its own (words, size) whose main's drawing changed: its letters are to be drawn again,
+    // where the main's are.
+    const own = was && notes.size > 0 && attr(n, TEXT_ATTR) !== undefined && hash(attr(was, 'd') ?? '') !== notes.get('d');
+    if (own && (notes.get('d') !== hash(attr(n, 'd') ?? '') || attr(was, RELAY_ATTR) !== undefined)) edits.push(relayAt(n));
     const name = attr(n, 'data-name') ?? '';
     if (was && renamed(was, notes) && attr(was, 'data-name') !== undefined) edits.push(setAttrEdit(n, 'data-name', attr(was, 'data-name')!));
     edits.push(setAttrEdit(n, DRAWN_ATTR, [...mainVals, ['data-name', name]].map(([k, v]) => `${k}:${hash(v)}`).join(';')));
@@ -746,6 +751,11 @@ function drawInstance(mainInner: string, current: string | null): string {
   return out.slice(5, -6);
 }
 
+const relayAt = (main: SvgNode): TextEdit => {
+  const f = textFrame(main);
+  return setAttrEdit(main, RELAY_ATTR, [f.x, f.y, f.width, f.height].map((v) => fmt(v, 3)).join(' '));
+};
+
 /** A redrawn layer with effects keeps the filter it had (its id), so nothing changes where nothing did. */
 const keepFilter = (was: SvgNode, n: SvgNode): TextEdit[] => {
   const fx = attr(was, FX_ATTR);
@@ -777,7 +787,7 @@ export function hasOverrides(source: string, inst: SvgNode, masters: Masters): b
  * file's other artboards, so an instance can live in a different artboard from its main, like Figma.
  */
 export function refreshSymbols(raw: string, external?: Masters): string {
-  const next = redraw(raw, external);
+  const next = relayTexts(redraw(raw, external), loadedFont);
   // (What it drew with effects gets its filters.)
   return next === raw ? next : refreshLive(next);
 }
@@ -1012,7 +1022,10 @@ export function pushToMain(source: string, key: string, inner: string, fx: FxNot
     const e = fx[k] !== undefined || k === LIVE_ATTR ? setAttrEdit(main, k, fx[k] ?? '') : removeAttrEdit(source, main, k);
     return e ? [e] : [];
   });
-  const next = applyEdits(source, [...take, { start: open, end: main.closeStart, text: inner.replace(new RegExp(` ${SLOT_OWN}="[^"]*"`, 'g'), '') }]);
+  const next = applyEdits(source, [
+    ...take,
+    { start: open, end: main.closeStart, text: inner.replace(new RegExp(` (?:${SLOT_OWN}|${RELAY_ATTR})="[^"]*"`, 'g'), '') },
+  ]);
   // (A variant of a turned set stays turned, round where its middle was.)
   const turn = Number(attr(main, TURN_ATTR) ?? 0);
   const was = turn ? selectionBounds(doc, shapesWithin(doc, main)) : null;
@@ -1072,7 +1085,11 @@ function keepOverrides(inner: string, kept: Kept[], same: boolean): string {
     if (!attrs.length) continue;
     text = applyEdits(
       text,
-      attrs.map(([name, v]) => (v === null ? removeAttrEdit(text, n, name) : setAttrEdit(n, name, v))).filter((e): e is TextEdit => !!e),
+      [
+        ...attrs.map(([name, v]) => (v === null ? removeAttrEdit(text, n, name) : setAttrEdit(n, name, v))),
+        // (In this main's own size and font, which may be others.)
+        k.text ? relayAt(n) : null,
+      ].filter((e): e is TextEdit => !!e),
     );
     // New words sit where this main's words are.
     if (k.text && at && k.box) text = translateNodes(text, [n.id], at[0] - k.box[0], at[1] - k.box[1]);

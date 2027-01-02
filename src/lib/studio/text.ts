@@ -9,7 +9,20 @@ import { parseWebFont, webFontFile } from './fonts';
 import { boxKeeper, isLetterColour, isLetterPaint, letterBlend, linkOf, splitColour, TINTS_ATTR, tintsOf, withoutTints, writeTints } from './letterColours';
 import { keepFile, shapePath, startAtStyle, variedGlyph } from './fontTables';
 import { featureOn, fontFeatures, shape, withFeatures, type ShapeOptions } from './shaping';
-import { appendToRootEdit, applyEdits, attr, escapeAttr, NAME_ATTR, parseSvg, removeAttrEdit, setAttrEdit, type SvgNode, type TextEdit, replaceNodeEdit } from './svgDoc';
+import {
+  appendToRootEdit,
+  applyEdits,
+  attr,
+  escapeAttr,
+  NAME_ATTR,
+  parseSvg,
+  removeAttrEdit,
+  setAttrEdit,
+  type SvgNode,
+  type TextEdit,
+  replaceNodeEdit,
+} from './svgDoc';
+import { RELAY_ATTR } from './variantNotes';
 
 /**
  * Logo type, like Illustrator's: the words are drawn as real paths (so the logo looks the same everywhere, with no font
@@ -274,7 +287,8 @@ export async function missingFonts(ids: string[]): Promise<{ id: string; name: s
   return own.filter((id) => !ownFont(id)).map((id) => ({ id, name: ownFontName(id) }));
 }
 /** One of the person's fonts by its id, however its name is written ("Poppins-Bold" for "Poppins Bold"). */
-export const ownFont = (id: string) => mine.find((f) => f.id === id) ?? (ownFontName(id) ? mine.find((f) => plainName(f.label) === plainName(ownFontName(id)!)) : undefined);
+export const ownFont = (id: string) =>
+  mine.find((f) => f.id === id) ?? (ownFontName(id) ? mine.find((f) => plainName(f.label) === plainName(ownFontName(id)!)) : undefined);
 
 /** Own fonts named in artboards' markup: a text's, and single letters'. */
 export function ownFontsIn(source: string): string[] {
@@ -1572,7 +1586,9 @@ function fillEdits(source: string, node: SvgNode, colour: string): TextEdit[] {
   const link = linkOf(colour);
   const follows = link ? (link.kind === 'v' ? 'data-mvs-fill-var' : 'data-mvs-fill-style') : null;
   const blend = letterBlend(colour);
-  const gone = ['data-mvs-fill-var', 'data-mvs-fill-style', ...(alpha === 1 ? ['fill-opacity'] : []), ...(blend ? [] : ['data-mvs-fill-blend'])].filter((k) => k !== follows);
+  const gone = ['data-mvs-fill-var', 'data-mvs-fill-style', ...(alpha === 1 ? ['fill-opacity'] : []), ...(blend ? [] : ['data-mvs-fill-blend'])].filter(
+    (k) => k !== follows,
+  );
   return [
     setAttrEdit(node, 'fill', hex),
     ...(blend ? [setAttrEdit(node, 'data-mvs-fill-blend', blend)] : []),
@@ -1647,6 +1663,26 @@ export function setText(source: string, id: number, font: Font, to: LogoText): s
   const next = textLayerName(t.text);
   if (next && t.text !== old.text && (!name || /^Text( \d+)?$/.test(name) || name === textLayerName(old.text))) edits.push(setAttrEdit(node, NAME_ATTR, next));
   return applyEdits(source, edits);
+}
+
+/** Draws those again, each in its own settings. One whose font isn't here yet keeps its letters, and its mark, until it is. */
+export function relayTexts(source: string, fontOf: (t: LogoText) => Font | null = textFontNow): string {
+  if (!source.includes(`${RELAY_ATTR}="`)) return source;
+  let out = source;
+  for (const { id } of parseSvg(source).nodes.filter((n) => attr(n, RELAY_ATTR) !== undefined)) {
+    const n = parseSvg(out).nodes[id];
+    const t = textOf(n);
+    const font = t && fontOf(t);
+    if (t && !font) continue;
+    const box = pathBounds(parsePath(attr(n, 'd') ?? ''));
+    const gone = removeAttrEdit(out, n, RELAY_ATTR);
+    out = applyEdits(out, [
+      ...(gone ? [gone] : []),
+      ...(t && box && !textTurn(n) ? [setAttrEdit(n, A.frame, attr(n, RELAY_ATTR)!), setAttrEdit(n, A.ink, `${fmt(box[0], 3)} ${fmt(box[1], 3)}`)] : []),
+    ]);
+    if (t && font) out = setText(out, id, font, t);
+  }
+  return out;
 }
 
 /** A text layer's name from its words: the first line, at most 40 characters. */

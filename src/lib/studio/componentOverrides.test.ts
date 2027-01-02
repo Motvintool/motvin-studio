@@ -1,8 +1,12 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { shapesWithin } from './edit';
-import { changesOn, resetChanges } from './instanceEdits';
+import { changesOn, makeSlot, ownSlots, resetChanges } from './instanceEdits';
+import { parsePath, pathBounds } from './pathData';
 import { attr, parseSvg } from './svgDoc';
 import { duplicateOrInstance, drawnOf, makeSymbol, pushToMain, refreshSymbols } from './symbols';
+import { addText, DEFAULT_TEXT, loadFont, setText, textOf } from './text';
 
 const card =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g data-name="Card"><rect data-name="Back" x="0" y="0" width="40" height="40" fill="#f00"/><g data-name="Mark"><circle data-name="Dot" cx="20" cy="20" r="5" fill="#0f0"/><rect data-name="Bar" x="5" y="30" width="20" height="4" fill="#00f"/></g></g></svg>';
@@ -101,5 +105,41 @@ describe('Create component and copies, like Figma', () => {
     const copy = refreshSymbols(duplicateOrInstance(src, within(src, 'Card')).source);
     expect(copy.match(/data-mvs-symbol="/g)).toHaveLength(1);
     expect(copy.match(/data-mvs-instance="/g)).toHaveLength(1);
+  });
+});
+
+describe('text and slots in an instance, like Figma', () => {
+  it('draws its own size in the words its main changes to', async () => {
+    const read = async (file: string) => {
+      const b = await readFile(path.join(process.cwd(), 'public', file));
+      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+    };
+    const font = await loadFont('zt-nature', read);
+    const t = { ...DEFAULT_TEXT, font: 'zt-nature', text: 'Hello', size: 40 };
+    const added = addText('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"></svg>', font, t, [40, 100]);
+    const made = makeSymbol(added.source, added.select!);
+    const two = duplicateOrInstance(made.source, made.select!).source;
+    const texts = (src: string) => parseSvg(src).nodes.filter((n) => textOf(n));
+    const bigger = refreshSymbols(setText(two, texts(two)[1].id, font, { ...t, size: 80 }));
+    const out = refreshSymbols(setText(bigger, texts(bigger)[0].id, font, { ...t, text: 'Hi' }));
+    const [a, b] = texts(out);
+    expect([textOf(b)!.text, textOf(b)!.size, textOf(a)!.size]).toEqual(['Hi', 80, 40]);
+    const wide = (n: typeof a) => {
+      const x = pathBounds(parsePath(attr(n, 'd')!))!;
+      return x[2] - x[0];
+    };
+    expect(wide(b) / wide(a)).toBeCloseTo(2, 1);
+    expect(out).not.toContain('data-mvs-relay');
+    expect(refreshSymbols(out)).toBe(out);
+  });
+
+  it('a layer in its slot can be copied, and the main stays as it is', () => {
+    const made = makeSymbol(card, within(card, 'Card'));
+    const slot = makeSlot(made.source, within(made.source, 'Mark'));
+    const two = duplicateOrInstance(slot.source, within(slot.source, 'Card')).source;
+    const dot = within(two, 'Dot', 1);
+    const out = refreshSymbols(duplicateOrInstance(ownSlots(two, dot), dot).source);
+    expect(named(out, 'Dot')).toHaveLength(3);
+    expect(main(out).match(/<circle/g)).toHaveLength(1);
   });
 });
